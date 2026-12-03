@@ -96,8 +96,9 @@ test("merged tickets route straight to internal closure, never review or rebuild
 test("merged routing preserves the plan gate, partial-merge review and completed tickets", () => {
 	const merged = { status: "review", prs: [{ state: "merged" }], acceptance: { state: "changes" } };
 	assert.deepEqual(nextCommands(view({ G2: { state: "pending" } }, merged), logic), ["/dt-approve plan"]);
-	assert.deepEqual(nextCommands(view({}, { ...merged, prs: [{ state: "merged" }, { state: "open" }] }), logic), ["/dt-review 00"]);
-	assert.deepEqual(nextCommands(view({}, { ...merged, prs: [] }), logic), ["/dt-review 00"]);
+	// A partial or empty merge has no review verdict yet, so a review is still due.
+	assert.deepEqual(nextCommands(view({}, { ...merged, acceptance: undefined, prs: [{ state: "merged" }, { state: "open" }] }), logic), ["/dt-review 00"]);
+	assert.deepEqual(nextCommands(view({}, { ...merged, acceptance: undefined, prs: [] }), logic), ["/dt-review 00"]);
 	assert.deepEqual(nextCommands(view({}, { ...merged, status: "done", acceptance: { state: "approved" } }), logic), []);
 });
 

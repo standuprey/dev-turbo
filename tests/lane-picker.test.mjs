@@ -77,3 +77,17 @@ test("selecting ready or warning tickets returns an ID for confirmation; cancel 
   assert.equal(calls, 3);
   assert.match(notices.at(-1), /non-interactive.*\/dt-lane <id>/);
 });
+
+test("only a worktree checkout on an active branch blocks other tickets; the main checkout keeps them selectable", () => {
+  const f = fixture();
+  f.snapshot.prog.tickets["00"] = { status: "in_progress", claim: { owner: "here", checkout: "/main", branch: "ticket/demo-00" } };
+  f.snapshot.prog.tickets["01"] = { status: "todo", branch: "ticket/demo-01" };
+  f.snapshot.st = logic.deriveStatuses(tickets, f.snapshot.prog);
+  const main = { ...repo, root: "/main", branch: "ticket/demo-00", isWorktree: false };
+  const lane = { ...repo, root: "/lane", branch: "ticket/demo-01", isWorktree: true };
+  const fromMain = laneOptions(f.snapshot, main, "here", logic).find((o) => o.id === "01");
+  assert.equal(fromMain.selectable, true, "the main checkout still spawns worktrees for other tickets");
+  const fromLane = laneOptions(f.snapshot, lane, "here", logic).find((o) => o.id === "02");
+  assert.equal(fromLane.warning, true);
+  assert.match(fromLane.label, /use another lane/);
+});
