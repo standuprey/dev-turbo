@@ -30,7 +30,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	const entries = [], notices = [], messages = [], gateCalls = [], starts = [], preflights = [], confirmations = [], handlers = new Map(), bus = new Map(), tools = new Map();
 	let startWarnings = [], failPreflight = false;
 	let command, check, close, confirmed = true, failGate = false, ticketPr = "OPEN", failPr = false, blockedSecond = false;
-	const prChecks = [], openPrs = new Set();
+	const prChecks = [], openPrs = new Set(), listedPrs = new Map();
 	const pi = {
 		on(name, fn) { const list = handlers.get(name) || []; list.push(fn); handlers.set(name, list); },
 		events: { on(name, fn) { bus.set(name, fn); }, emit(name, value) { bus.get(name)?.(value); } },
@@ -41,6 +41,10 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 		sendUserMessage(text, options) { starts.push({ text, options }); },
 		async exec(cmd, args) {
 			if (cmd === "gh") {
+				if (args[0] === "pr" && args[1] === "list") {
+					assert.equal(args[args.indexOf("--repo") + 1], repo.key);
+					return { code: 0, stdout: JSON.stringify(listedPrs.get(args[args.indexOf("--head") + 1]) || []) };
+				}
 				assert.deepEqual(args.slice(-2), ["--json", "state"]);
 				if (args.includes("--repo")) {
 					assert.equal(args[args.indexOf("--repo") + 1], repo.key);
@@ -55,6 +59,19 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 				assert.equal(args[args.indexOf("--owner") + 1], "session");
 				preflights.push(args);
 				return failPreflight ? { code: 1, stderr: "Inspection unavailable" } : { code: 0, stdout: JSON.stringify({ warnings: startWarnings }) };
+			}
+			if (args[1] === "progress") {
+				const folder = join(repo.featuresBase, args[2]);
+				const progress = JSON.parse(await readFile(join(folder, "progress.json"), "utf8"));
+				const pid = args[args.indexOf("--ticket") + 1];
+				const entry = progress.tickets[pid] || (progress.tickets[pid] = {});
+				entry.prs ||= [];
+				for (let i = args.indexOf("--pr"); i !== -1 && i < args.length; i = args.indexOf("--pr", i + 1)) {
+					const n = Number(args[i + 1]);
+					if (!entry.prs.some((x) => x.number === n)) entry.prs.push({ number: n, state: "open" });
+				}
+				await writeFile(join(folder, "progress.json"), JSON.stringify(progress));
+				return { code: 0, stdout: "saved" };
 			}
 			assert.equal(args[1], "gate"); assert.equal(args[4], "approve");
 			if (failGate) return { code: 1, stderr: "Simulated approval failure" };
@@ -155,6 +172,20 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	assert.doesNotMatch(messages.at(-1).content, /drift/i);
 	assert.ok(messages.at(-1).content.endsWith("## Next commands\nNo next command."));
 	const afterDone = gateCalls.length; await check.handler("", ctx); assert.equal(gateCalls.length, afterDone);
+	assert.match(messages.at(-1).content, /No open tickets have saved PRs/);
+	// A PR opened outside `dt.mjs pr` (never recorded) is discovered from the saved
+	// branch, so /dt-check-merged still closes the ticket once its PR merged.
+	await writeFile(join(folder, "tickets/02-unrecorded.md"), '---\nid: "02"\ntitle: Unrecorded PR\n---\n');
+	listedPrs.set("ticket/demo-02", [{ number: 888 }]);
+	p = await read(); p.tickets["02"] = { status: "in_progress", branch: "ticket/demo-02" }; await save(p);
+	ticketPr = "MERGED"; prChecks.length = 0;
+	await check.handler("", ctx);
+	assert.ok(prChecks.includes("888"), "discovered PR must be checked: " + JSON.stringify(prChecks));
+	assert.equal((await read()).tickets["02"].status, "done");
+	assert.match(messages.at(-1).content, /\| 02 \| Unrecorded PR \| #888 merged \| \*\*closed\*\* \|/);
+	// A second check re-runs discovery only for tickets still without saved PRs.
+	prChecks.length = 0; await check.handler("", ctx);
+	assert.equal(prChecks.length, 0, "done tickets are not re-discovered");
 	assert.match(messages.at(-1).content, /No open tickets have saved PRs/);
 	// Force closure targets an explicit ticket from any checkout and never checks PRs.
 	const beforeClose = await readFile(file, "utf8");

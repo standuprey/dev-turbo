@@ -178,7 +178,7 @@ test("existing pure-logic selftest still works", () => {
   assert.match(result.stdout, /all good/);
 });
 
-test("a T1 ticket runs in its own worktree like T2, without a spec", () => {
+test("a T1 ticket runs in the free main checkout like T2, without a spec", () => {
   const dir = fs.mkdtempSync(path.join(sandbox, "t1-"));
   const remote = path.join(dir, "remote.git"), repo = path.join(dir, "repo"), state = path.join(dir, "state");
   const env = { ...process.env, DT_DIR: state, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -200,14 +200,15 @@ test("a T1 ticket runs in its own worktree like T2, without a spec", () => {
   git("add", "docs");
   git("commit", "-m", "plan");
   git("push", "origin", "main");
-  assert.match(ok("next", "fix-copy", "--owner", "a"), /open pi in .*repo\.lane-00/);
-  assert.equal(git("branch", "--show-current"), "main");
-  const lane = path.join(dir, "repo.lane-00");
-  assert.equal(git("-C", lane, "branch", "--show-current"), "ticket/fix-copy-00");
+  const started = ok("next", "fix-copy", "--owner", "a");
+  assert.match(started, /current checkout/);
+  assert.match(started, /no worktree created/);
+  assert.equal(git("branch", "--show-current"), "ticket/fix-copy-00");
+  assert.equal(fs.existsSync(path.join(dir, "repo.lane-00")), false);
   const saved = JSON.parse(fs.readFileSync(path.join(feature, "progress.json"), "utf8")).tickets["00"];
-  assert.deepEqual([saved.branch, saved.status, fs.realpathSync(saved.worktree)], ["ticket/fix-copy-00", "in_progress", fs.realpathSync(lane)]);
+  assert.deepEqual([saved.branch, saved.status, fs.realpathSync(saved.worktree), saved.claim.checkout], ["ticket/fix-copy-00", "in_progress", fs.realpathSync(repo), fs.realpathSync(repo)]);
   const body = path.join(dir, "pr.md"); fs.writeFileSync(body, "## Description\n- Fix copy.\n\n## Testing\nunit tests + staging tests\n");
-  const pr = spawnSync(process.execPath, [script, "pr", "fix-copy", "00", "--owner", "a", "--body-file", body, "--dry-run"], { cwd: lane, env, encoding: "utf8" });
+  const pr = spawnSync(process.execPath, [script, "pr", "fix-copy", "00", "--owner", "a", "--body-file", body, "--dry-run"], { cwd: repo, env, encoding: "utf8" });
   assert.equal(pr.status, 0, pr.stderr);
   assert.match(pr.stdout, /--title "fix-copy 00: Fix button copy"/);
 });

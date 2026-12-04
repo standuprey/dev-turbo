@@ -23,13 +23,19 @@ test("full lanes route to the picker without choosing another session's ticket",
 
 test("review work outranks ready tickets and stale generic lane handovers", () => {
   for (const next of ["", "/dt-lane", "/dt-lane demo", "/dt-lane demo next", "/dt-lane next"]) {
-    const v = view({ "42": { status: "review", prs: [{ number: 1, state: "open" }], acceptance: { state: "changes", note: "old scope handover" } }, "53": { status: "todo" } }, { next });
+    const v = view({ "42": { status: "review", prs: [{ number: 1, state: "open" }] }, "53": { status: "todo" } }, { next });
     const before = JSON.stringify(v.snapshot.prog);
     assert.deepEqual(nextCommands(v, logic), ["/dt-review 42"]);
     assert.equal(logic.suggestNext({ slug: project.slug, ...v.snapshot }), "/dt-review demo 42");
     assert.match(renderStatus(project, v.snapshot, logic), /\| 42 \| 42 \| review \|/);
     assert.equal(JSON.stringify(v.snapshot.prog), before);
   }
+});
+
+test("a ticket already reviewed with changes requested routes to applying its fixes, not a re-review", () => {
+  const v = view({ "42": { status: "review", prs: [{ number: 1, state: "open" }], acceptance: { state: "changes", note: "Code fixes suggested; re-review optional" } }, "53": { status: "todo" } });
+  assert.deepEqual(nextCommands(v, logic), ["/dt-lane 42"]);
+  assert.equal(logic.suggestNext({ slug: project.slug, ...v.snapshot }), "/dt-lane demo 42");
 });
 
 test("reviews are listed before starting new work, but merge closure and explicit review selection keep priority", () => {

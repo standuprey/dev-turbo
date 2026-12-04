@@ -28,7 +28,7 @@ export function laneOptions(snapshot, repo, owner, logic) {
       state = "review"; reason = `use /dt-review ${t.id}`;
     } else if (saved.blockers?.length || prog.blockers.length) {
       reason = (saved.blockers?.length ? saved.blockers : prog.blockers).join(" · ");
-    } else if (!allowSwitch && current && current !== t.id && st[current]?.status !== "done") {
+    } else if (!allowSwitch && (!usesWorktrees || repo.isWorktree) && current && current !== t.id && st[current]?.status !== "done") {
       reason = `this checkout is on ticket ${current}; use another lane`;
     } else if (st[t.id].status === "in_progress") {
       state = "resume"; selectable = true;

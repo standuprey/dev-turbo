@@ -1,5 +1,5 @@
 ---
-description: Run one ticket in this lane (its worktree, or the current checkout for T0) - claim, branch, scenarios red, TDD green, verify, PR
+description: Run one ticket in this lane (the current checkout when it is free, its worktree otherwise, or on the current branch for T0) - claim, branch, scenarios red, TDD green, verify, PR
 argument-hint: "[ticket id [force|override]] [-- context]"
 ---
 Work ticket $2 of feature "$1". Start option: $3.
@@ -17,6 +17,7 @@ Use this context together with saved progress to decide where to resume; an expl
 1. Unless $3 is "override": if the ticket is already accepted, say so and stop; if all its saved PRs are merged, hand over to `/dt-check-merged` instead of rebuilding.
 2. Before touching ticket code, run `node ~/.pi/agent/dt/dt.mjs next $1 --ticket $2 --owner <session-owner>`, adding `--force` only if $3 is exactly "force" and `--override` only if it is exactly "override". Then:
    - **resume**: check the Requirements interview below, then continue from the saved `next` unless the current context gives a newer direction; do not redo finished steps.
+   - **in the current checkout on <branch>** (no worktree was created): the main checkout was free; stay in this session and implement the ticket here.
    - **open pi in <path>**: tell me the path and STOP.
    - a refusal: report the warnings and continue only if I explicitly override. Invalid data or failed Git/API operations need repair, not override.
    T0 features are one ticket (`00`) built in the current checkout. T0 stays on the current branch: never create or switch branches, commit, push or open a PR unless I explicitly ask.

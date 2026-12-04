@@ -43,19 +43,58 @@ function fixture(t) {
   return { main, wt, env, git, dt, ok, progress, feature };
 }
 
-test("T2 starts create a worktree from the main checkout; the worktree session then holds the claim", (t) => {
+test("T2 starts run in the free main checkout and claim it there, without a worktree", (t) => {
   const f = fixture(t);
-  assert.match(f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a"), /open pi in .*repo\.lane-00 and run: \/dt-lane f 00/);
-  let saved = f.progress().tickets["00"];
+  const out = f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a");
+  assert.match(out, /current checkout/);
+  assert.match(out, /no worktree created/);
+  const saved = f.progress().tickets["00"];
   assert.equal(saved.branch, "ticket/f-00");
-  assert.equal(fs.realpathSync(saved.worktree), fs.realpathSync(f.wt("00")));
-  assert.equal(saved.claim, undefined);
-  assert.equal(f.git(f.main, "branch", "--show-current"), "main");
-  assert.equal(f.git(f.wt("00"), "branch", "--show-current"), "ticket/f-00");
-  assert.match(f.ok(f.wt("00"), "next", "f", "--ticket", "00", "--owner", "b"), /resume: already on ticket\/f-00/);
-  saved = f.progress().tickets["00"];
-  assert.equal(saved.claim.owner, "b");
-  assert.equal(saved.claim.checkout, fs.realpathSync(f.wt("00")));
+  assert.equal(fs.realpathSync(saved.worktree), fs.realpathSync(f.main), "the saved lane is the main checkout itself");
+  assert.equal(fs.existsSync(f.wt("00")), false);
+  assert.equal(f.git(f.main, "branch", "--show-current"), "ticket/f-00");
+  assert.equal(f.git(f.main, "rev-parse", "--abbrev-ref", "@{u}"), "origin/ticket/f-00", "the branch is pushed");
+  assert.equal(saved.claim.owner, "a");
+  assert.equal(saved.claim.checkout, fs.realpathSync(f.main));
+  // A later session resumes in place on the same ticket branch.
+  assert.match(f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a"), /resume: already on ticket\/f-00/);
+  assert.equal(f.progress().tickets["00"].claim.owner, "a");
+});
+
+test("when the main checkout is not the main branch, ticket work falls back to a worktree", (t) => {
+  const f = fixture(t);
+  f.git(f.main, "switch", "-c", "wip-branch");
+  const out = f.ok(f.main, "next", "f", "--ticket", "01", "--owner", "a");
+  assert.match(out, /open pi in .*repo\.lane-01 and run: \/dt-lane f 01/);
+  assert.equal(f.git(f.main, "branch", "--show-current"), "wip-branch", "the main checkout stays untouched");
+  assert.equal(f.git(f.wt("01"), "branch", "--show-current"), "ticket/f-01");
+  let saved = f.progress().tickets["01"];
+  assert.equal(saved.claim, undefined, "the claim is acquired in the worktree session");
+  assert.equal(fs.realpathSync(saved.worktree), fs.realpathSync(f.wt("01")));
+  assert.match(f.ok(f.wt("01"), "next", "f", "--ticket", "01", "--owner", "a"), /resume: already on ticket\/f-01/);
+  assert.equal(f.progress().tickets["01"].claim.checkout, fs.realpathSync(f.wt("01")));
+});
+
+test("an interrupted worktree setup keeps the reservation with a resume hint", (t) => {
+  const f = fixture(t);
+  f.git(f.main, "switch", "-c", "wip-branch");
+  f.git(f.main, "switch", "-c", "ticket/f-02");
+  f.git(f.main, "switch", "wip-branch");
+  assert.notEqual(f.dt(f.main, "next", "f", "--ticket", "02", "--owner", "a").status, 0);
+  const saved = f.progress().tickets["02"];
+  assert.equal(saved.branch, "ticket/f-02");
+  assert.match(saved.next, /^setup interrupted: .*resume \/dt-lane 02$/);
+});
+
+test("a leftover local branch from an interrupted in-place start resumes here", (t) => {
+  const f = fixture(t);
+  f.git(f.main, "switch", "-c", "ticket/f-00");
+  f.git(f.main, "switch", "main");
+  const out = f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a");
+  assert.match(out, /current checkout/);
+  assert.equal(f.git(f.main, "branch", "--show-current"), "ticket/f-00");
+  assert.equal(f.progress().tickets["00"].branch, "ticket/f-00");
+  assert.equal(f.progress().tickets["00"].claim.checkout, fs.realpathSync(f.main));
 });
 
 test("ticket files must be on the main branch first; uncommitted feature docs never count as changes", (t) => {
@@ -72,33 +111,43 @@ test("ticket files must be on the main branch first; uncommitted feature docs ne
 });
 
 test("claims persist, reject another session, fence stale saves, and allow explicit force", (t) => {
-  const f = fixture(t), wt = f.wt("00");
+  const f = fixture(t);
   f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "agent-a");
-  f.ok(wt, "next", "f", "--ticket", "00", "--owner", "agent-a");
   assert.equal(f.progress().tickets["00"].claim.owner, "agent-a");
   const before = fs.readFileSync(path.join(f.feature, "progress.json"), "utf8");
-  assert.match(f.dt(wt, "next", "f", "--ticket", "00", "--owner", "agent-b").stderr, /claimed.*agent-a/);
+  assert.match(f.dt(f.main, "next", "f", "--ticket", "00", "--owner", "agent-b").stderr, /claimed.*agent-a/);
   assert.equal(fs.readFileSync(path.join(f.feature, "progress.json"), "utf8"), before);
-  assert.match(f.dt(f.main, "next", "f", "--ticket", "00", "--owner", "agent-b", "--force").stderr, /belongs to checkout/);
-  f.ok(wt, "next", "f", "--ticket", "00", "--owner", "agent-b", "--force");
+  f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "agent-b", "--force");
   assert.equal(f.progress().tickets["00"].claim.owner, "agent-b");
-  assert.match(f.dt(wt, "progress", "f", "--ticket", "00", "--owner", "agent-a", "--next", "stale").stderr, /claimed/);
-  f.ok(wt, "progress", "f", "--ticket", "00", "--owner", "agent-b", "--next", "handover", "--release-claim");
+  assert.match(f.dt(f.main, "progress", "f", "--ticket", "00", "--owner", "agent-a", "--next", "stale").stderr, /claimed/);
+  f.ok(f.main, "progress", "f", "--ticket", "00", "--owner", "agent-b", "--next", "handover", "--release-claim");
   assert.equal(f.progress().tickets["00"].claim, undefined);
-  assert.match(f.ok(wt, "next", "f", "--ticket", "00", "--owner", "agent-c"), /resume/);
+  assert.match(f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "agent-c"), /resume/);
   assert.equal(f.progress().tickets["00"].next, "handover");
 });
 
-test("a ticket worktree cannot start another ticket; the main checkout gives it its own worktree", (t) => {
+test("a busy main checkout still spawns worktrees for other tickets, even mid-edit", (t) => {
   const f = fixture(t);
   f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a");
-  f.ok(f.wt("00"), "next", "f", "--ticket", "00", "--owner", "a");
-  const before = fs.readFileSync(path.join(f.feature, "progress.json"), "utf8");
-  assert.match(f.dt(f.wt("00"), "next", "f", "--ticket", "01", "--owner", "a").stderr, /on ticket 00's branch/);
-  assert.equal(fs.readFileSync(path.join(f.feature, "progress.json"), "utf8"), before);
-  f.ok(f.main, "next", "f", "--ticket", "01", "--owner", "a");
+  fs.writeFileSync(path.join(f.main, "half-edited.txt"), "wip data");
+  const out = f.ok(f.main, "next", "f", "--ticket", "01", "--owner", "b");
+  assert.match(out, /open pi in .*repo\.lane-01/);
+  assert.equal(f.git(f.main, "branch", "--show-current"), "ticket/f-00", "00's checkout is untouched");
+  assert.equal(fs.readFileSync(path.join(f.main, "half-edited.txt"), "utf8"), "wip data");
   assert.equal(f.git(f.wt("01"), "branch", "--show-current"), "ticket/f-01");
-  assert.equal(f.progress().tickets["00"].claim.owner, "a");
+  assert.equal(f.progress().tickets["00"].claim.owner, "a", "00's claim stays put");
+  assert.equal(f.progress().tickets["01"].claim, undefined, "01 is claimed in its worktree session");
+  assert.match(f.ok(f.wt("01"), "next", "f", "--ticket", "01", "--owner", "b"), /resume: already on ticket\/f-01/);
+  assert.equal(f.progress().tickets["01"].claim.checkout, fs.realpathSync(f.wt("01")));
+});
+
+test("a ticket worktree cannot start another ticket either", (t) => {
+  const f = fixture(t);
+  f.git(f.main, "switch", "-c", "wip-branch");
+  f.ok(f.main, "next", "f", "--ticket", "01", "--owner", "a");
+  const before = fs.readFileSync(path.join(f.feature, "progress.json"), "utf8");
+  assert.match(f.dt(f.wt("01"), "next", "f", "--ticket", "02", "--owner", "a").stderr, /on ticket 01's branch/);
+  assert.equal(fs.readFileSync(path.join(f.feature, "progress.json"), "utf8"), before);
 });
 
 test("legacy lane numbers do not lock; dirty force leaves state safe", (t) => {
@@ -109,10 +158,10 @@ test("legacy lane numbers do not lock; dirty force leaves state safe", (t) => {
   fs.writeFileSync(file, JSON.stringify(raw));
   f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a");
   assert.equal(f.progress().tickets["00"].lane, undefined);
-  f.ok(f.wt("00"), "next", "f", "--ticket", "00", "--owner", "a");
+  assert.equal(f.progress().tickets["00"].claim.checkout, fs.realpathSync(f.main), "legacy lane numbers do not lock the start");
   const before = fs.readFileSync(file, "utf8");
-  fs.writeFileSync(path.join(f.wt("00"), "dirty.txt"), "dirty");
-  assert.match(f.dt(f.wt("00"), "next", "f", "--ticket", "00", "--owner", "b", "--force").stderr, /not clean/);
+  fs.writeFileSync(path.join(f.main, "dirty.txt"), "dirty");
+  assert.match(f.dt(f.main, "next", "f", "--ticket", "00", "--owner", "b", "--force").stderr, /not clean/);
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
 
@@ -146,13 +195,4 @@ test("setup failure before branch creation leaves no reservation", (t) => {
   assert.notEqual(f.dt(f.main, "next", "f", "--owner", "a").status, 0);
   assert.equal(f.progress().tickets?.["00"]?.claim, undefined);
   assert.notEqual(f.progress().tickets?.["00"]?.status, "in_progress");
-});
-
-test("an interrupted worktree setup keeps the reservation with a resume hint", (t) => {
-  const f = fixture(t);
-  f.git(f.main, "branch", "ticket/f-00");
-  assert.notEqual(f.dt(f.main, "next", "f", "--ticket", "00", "--owner", "a").status, 0);
-  const saved = f.progress().tickets["00"];
-  assert.equal(saved.branch, "ticket/f-00");
-  assert.match(saved.next, /^setup interrupted: .*resume \/dt-lane 00$/);
 });

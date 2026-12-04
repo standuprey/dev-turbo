@@ -7,7 +7,7 @@
 //   dt.mjs resume [<slug>] [--json] [--prompt] [--no-gh]    list features, or a short brief of one (refreshes PRs/issues)
 //   dt.mjs progress <slug> [--ticket ID] [updates]          show or update progress.json (current state only)
 //   dt.mjs status <slug> [--no-gh]                          kanban + DAG + unsafe pairs
-//   dt.mjs next <slug> --owner ID [--ticket ID] [--force] [--dry-run]            pick a ready ticket; T1/T2 get a worktree, T0 stays on the current branch
+//   dt.mjs next <slug> --owner ID [--ticket ID] [--force] [--dry-run]            pick a ready ticket; T1/T2 get the current checkout when free, else a worktree; T0 stays on the current branch
 //   dt.mjs gate <slug> <0|2|3> approve|change|pending [--note "..."] [--ticket ID] [--tier T2 --type service] [--dry-run]
 //   dt.mjs pr <slug> <ID> --body-file FILE [--dry-run]
 //   dt.mjs comment --body-file FILE [--branch B] [--dry-run]
@@ -530,7 +530,12 @@ export function suggestNext({ slug, prog, tickets, st }) {
   const merged = tickets.find((t) => st[t.id].note);
   if (merged) return "/dt-check-merged";
   const review = tickets.find((t) => st[t.id].status === "review");
-  if (review) return `/dt-review ${slug} ${review.id}`;
+  if (review) {
+    // A ticket whose acceptance is "changes" already got a review verdict: the
+    // next step is to apply the fixes by resuming its lane, not to re-review.
+    if (prog.tickets[review.id]?.acceptance?.state === "changes") return `/dt-lane ${slug} ${review.id}`;
+    return `/dt-review ${slug} ${review.id}`;
+  }
   try { pickReady(tickets, st); return `/dt-lane ${slug}`; } catch { /* no spare runnable work */ }
   const allDone = tickets.length && tickets.every((t) => st[t.id].status === "done");
   return allDone ? "feature complete" : `/dt-lane ${slug}`;
@@ -589,7 +594,7 @@ export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [
 
 export function resumeInstructions({ slug, dir, next, ctx }) {
   const workspace = ctx ? getWorkspace(getPlugins(ctx)) : null;
-  const where = workspace?.resumeWhere?.(ctx) || "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`); T0 tickets, planning and reviews run from the main checkout.";
+  const where = workspace?.resumeWhere?.(ctx) || "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`) or, when the main checkout is free, directly in it on the ticket branch; T0 tickets, planning and reviews run from the main checkout.";
   return [`Resume the dev-turbo feature "${slug}" from the brief above. This session has no other memory of it: the feature folder is the source of truth (${dir}: feature.json, spec.md, tickets/, progress.json).`,
     "",
     `1. Next step: ${next}`,
@@ -896,7 +901,10 @@ function cmdNext(ctx, slug) {
   const local = d.feature.tier === "T0";
   const current = Object.entries(d.prog.tickets).find(([, t]) => t.branch && t.branch === ctx.branch)?.[0] || (cur && pad(cur[1]));
   const switching = current && d.st[current]?.status !== "done" && wanted && pad(wanted) !== current;
-  if (!allowSwitch) enforce(switching, `this checkout is on ticket ${current}'s branch; finish it or use another lane`);
+  // Only a WORKTREE checkout (or a non-worktree workspace that forbids checkout switching)
+  // cannot start another ticket from its branch. The main checkout with an in-place ticket
+  // stays free to spawn worktrees for the other tickets (see reserve).
+  if (!allowSwitch) enforce((!usesWorktrees || ctx.isWorktree) && switching, `this checkout is on ticket ${current}'s branch; finish it or use another lane`);
   const savedWanted = wanted && d.prog.tickets[pad(wanted)];
   const resume = !switching && current && d.st[current]?.status !== "done" ? current
     : savedWanted?.branch && (["todo", "in_progress", "review"].includes(d.st[pad(wanted)]?.status) || override) ? pad(wanted)
@@ -906,7 +914,6 @@ function cmdNext(ctx, slug) {
   } else {
     enforce(ctx.isWorktree && !resume && !local, "run this from the main checkout, not from a lane worktree");
   }
-  enforce(!local && (!resume || switching || force || override) && checkoutDirty(), "working tree is not clean");
   let t, previous, branch, where, here;
   const released = [];
   const reserve = (prog) => {
@@ -918,20 +925,38 @@ function cmdNext(ctx, slug) {
     if (!resume && e.status === "review") enforce(true, `ticket ${t.id} is in review`);
     if ((checking || override) && e.status === "review") warnings.add(`ticket ${t.id} is in review; continuing code work may invalidate that review`);
     const real = (p) => fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
-    const occupied = Object.entries(prog.tickets).filter(([id, saved]) => id !== t.id && saved.claim?.checkout && real(saved.claim.checkout) === real(ctx.root));
-    if (occupied.length || switching) {
-      enforce(!allowSwitch || !wanted, `this checkout is claimed for ticket ${occupied[0]?.[0] || current}; finish it or use another lane`);
-      enforce(checkoutDirty(), "working tree is not clean");
-      let peers = [];
-      try { peers = otherCheckoutSessions(ctx.root); }
-      catch (error) { enforce(true, `cannot verify no active session for this checkout: ${error.message}`); }
-      enforce(peers.length, `this checkout has another active session (PID ${peers.join(", ")}); stop it before switching tickets`);
-      // An override shares the checkout rather than unfencing another active ticket.
-      if (override && occupied.length) warnings.add(`this checkout also has ticket claims ${occupied.map(([id]) => id).join(", ")}; those agents are not stopped`);
-      if (allowSwitch && !override) for (const [id, saved] of occupied) {
-        released.push([id, saved.claim]);
-        saved.claim = null;
+    let peers = null, scanError = null;
+    const scanPeers = () => {
+      if (peers === null) {
+        try { peers = otherCheckoutSessions(ctx.root); }
+        catch (error) { scanError = error.message; peers = undefined; }
       }
+      return peers;
+    };
+    const occupied = Object.entries(prog.tickets).filter(([id, saved]) => id !== t.id && saved.claim?.checkout && real(saved.claim.checkout) === real(ctx.root));
+    const busy = occupied.length || switching;
+    if (busy) {
+      // A WORKTREE checkout (or a non-worktree workspace) hosting another ticket cannot spawn a
+      // separate worktree. From a worktree-capable main checkout, only force/override keep the
+      // old strictness (they imply working here).
+      if (!usesWorktrees || ctx.isWorktree || force || override) {
+        enforce(!allowSwitch || !wanted, `this checkout is claimed for ticket ${occupied[0]?.[0] || current}; finish it or use another lane`);
+        enforce(checkoutDirty(), "working tree is not clean");
+        const scanned = scanPeers() ?? [];
+        if (scanError) enforce(true, `cannot verify no active session for this checkout: ${scanError}`);
+        enforce(scanned.length, `this checkout has another active session (PID ${scanned.join(", ")}); stop it before switching tickets`);
+        // An override shares the checkout rather than unfencing another active ticket.
+        if (override && occupied.length) warnings.add(`this checkout also has ticket claims ${occupied.map(([id]) => id).join(", ")}; those agents are not stopped`);
+        if (allowSwitch && !override) for (const [id, saved] of occupied) {
+          released.push([id, saved.claim]);
+          saved.claim = null;
+        }
+      }
+      // A busy MAIN checkout (it hosts an in-place ticket) still spawns worktrees for other
+      // tickets: git worktree add never touches the main working tree, so a dirty tree or an
+      // active session here does not block the spawn; inPlace stays off instead.
+    } else {
+      enforce(!local && (!resume || force || override) && checkoutDirty(), "working tree is not clean");
     }
     previous = { ...e };
     const checkout = e.claim?.checkout || (usesWorktrees ? e.worktree : "");
@@ -942,14 +967,20 @@ function cmdNext(ctx, slug) {
     branch = e.branch || (hookBranch !== undefined ? hookBranch : (local ? "" : `ticket/${slug}-${t.id}`));
     enforce(!local && resume && (!["in_progress", "review"].includes(e.status) || ctx.branch !== branch) && checkoutDirty(), "working tree is not clean");
     if (usesWorktrees) {
-      here = local || ((override || checking) && (ctx.isWorktree || switching || (checkout && real(checkout) !== real(ctx.root)) || occupied.length));
+      // A free main checkout (on the main branch, clean, unclaimed, no other active session)
+      // hosts the ticket in place: branch it here instead of spawning a disposable worktree.
+      const inPlace = !local && !resume && !ctx.isWorktree && !switching && !occupied.length && !checkout
+        && ctx.branch === ctx.main && !checkoutDirty() && scanPeers()?.length === 0;
+      here = local || inPlace || ((override || checking) && (ctx.isWorktree || switching || Boolean(checkout) || occupied.length));
       where = here ? ctx.root : e.worktree || (resume ? ctx.root : path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${t.id}`));
-      if (!here && !resume) {
+      if (!resume && !local && (!here || (!override && !checking))) {
         const rel = path.relative(ctx.root, P(ctx, slug).tickets);
         enforce(git(["cat-file", "-e", `origin/${ctx.main}:${rel}`], { cwd: ctx.root, soft: true }) === null, `tickets are not on origin/${ctx.main} yet: commit and push ${rel} first`);
-        enforce(fs.existsSync(where), `${where} already exists`);
       }
+      if (!here && !resume) enforce(fs.existsSync(where), `${where} already exists`);
       if (!local && (ctx.isWorktree || !resume || (override && checkout))) e.worktree = where;
+    } else {
+      here = true;
     }
     if (override && (e.status === "done" || (e.prs.length && e.prs.every((pr) => pr.state === "merged")))) e.reopened = true;
     Object.assign(e, { status: e.status === "review" ? "review" : "in_progress", branch,
@@ -982,9 +1013,14 @@ function cmdNext(ctx, slug) {
       if (workspace?.createTicketBranch) {
         workspace.createTicketBranch({ ctx, slug, ticket: t, branch, owner, api });
       } else if (here) {
-        run("git", ["switch", "-c", branch, `origin/${ctx.main}`], { cwd: ctx.root });
+        // Reopen and override starts may already have the local branch; reuse it in place.
+        if (git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.root, soft: true }) !== null) {
+          run("git", ["switch", ...(usesWorktrees && override ? ["--ignore-other-worktrees"] : []), branch], { cwd: ctx.root });
+        } else {
+          run("git", ["switch", "-c", branch, `origin/${ctx.main}`], { cwd: ctx.root });
+        }
         run("git", ["push", "-u", "origin", branch], { cwd: ctx.root });
-        console.log(describe(ctx, slug, t, `on ${branch}`));
+        console.log(describe(ctx, slug, t, `on ${branch} in the current checkout`) + `\n\nmain checkout available, no worktree created; implement ${t.id} here and resume with: /dt-lane ${slug} ${t.id}`);
       } else {
         run("git", ["worktree", "add", "-b", branch, where, `origin/${ctx.main}`], { cwd: ctx.root });
         run("git", ["push", "-u", "origin", branch], { cwd: DRY ? ctx.root : where });
@@ -1044,7 +1080,19 @@ function afterMerge(ctx, slug, id) {
   const saved = loadProgress(ctx, slug).tickets[pad(id)];
   const wt = saved?.worktree || path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${id}`);
   if (fs.existsSync(wt) && fs.realpathSync(wt) === fs.realpathSync(ctx.mainRoot)) {
-    console.log(`retained main checkout ${wt}; explicit override did not create a disposable worktree`);
+    // The ticket ran in the main checkout (in place): never remove it. When the closure
+    // runs from that checkout while it is still on the ticket branch, switch back to the
+    // main branch and delete the local ticket branch so the next ticket can start in place.
+    console.log(`retained main checkout ${wt}; the ticket ran in place here`);
+    const branch = saved?.branch || `ticket/${slug}-${id}`;
+    if (ctx.branch === branch) {
+      const back = DRY ? "" : git(["switch", ctx.main], { cwd: ctx.root, soft: true });
+      if (back === null && !DRY) console.log(`could not switch back to ${ctx.main}: resolve local changes first, then switch manually`);
+      else {
+        if (!DRY) git(["branch", "-D", branch], { cwd: ctx.root, soft: true });
+        console.log(`switched the main checkout back to ${ctx.main} and deleted local branch ${branch}`);
+      }
+    }
     return;
   }
   if (fs.existsSync(wt)) {
@@ -1317,7 +1365,7 @@ const HELP = {
   },
   next: {
     usage: "dt.mjs next <slug> --owner ID [--ticket ID] [--force|--override] [--check-only] [--dry-run]",
-    description: "Pick a ready ticket by default. An explicit --override accepts all ticket-start policy warnings, including dependencies, shared touches, unsafe pairs, saved blockers, pending plans, ownership and checkout conflicts, or completed work. Invalid IDs/data, the progress lock and native Git errors are not bypassed.\nT1/T2: create a worktree from the main checkout, then open pi there to resume.\nT0: stay on the current branch without Git changes or clean-tree checks; changes stay uncommitted.\nOn the ticket's branch already: print its saved state to resume from.",
+    description: "Pick a ready ticket by default. An explicit --override accepts all ticket-start policy warnings, including dependencies, shared touches, unsafe pairs, saved blockers, pending plans, ownership and checkout conflicts, or completed work. Invalid IDs/data, the progress lock and native Git errors are not bypassed.\nT1/T2: run in the current main checkout when it is free (main branch, clean, unclaimed, no active session); otherwise create a worktree from the main checkout and open pi there to resume.\nT0: stay on the current branch without Git changes or clean-tree checks; changes stay uncommitted.\nOn the ticket's branch already: print its saved state to resume from.",
     options: [["--ticket ID", "Select a specific ticket instead of the first ready ticket"], ["--owner ID", "Session ID claiming this ticket atomically before branching"], ["--force", "Explicit ticket only: take over a claim in its saved checkout; does not stop the old agent"], ["--override", "Explicit ticket only: accept all start warnings; takeover does not stop other agents and does not discard local files"], ["--check-only", "Read-only start preflight: no claims, state writes or Git changes"], ["--json", "With --check-only, print the ticket ID and complete warning list as JSON"], ["--no-fetch", "Do not fetch the main branch first"], ["--dry-run", "Print Git commands instead of running them"]],
   },
   gate: {

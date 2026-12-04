@@ -38,14 +38,14 @@ Each topic gets an answer or a one-line "n/a because ...":
 When nothing is open, summarize the task in at most 3 short sentences: outcome, modules, notable scale, irreversible changes or non-goals. Do not propose a tier. Before asking for a tier choice, clearly explain the workflow differences, not which tier you think fits the task, in 2-5 short bullet points. Use these three points instead of a table, including when asking again after a scope change:
 
 - **T0:** Write one ticket, without required scenario titles or a separate brief. Approving the plan starts the work on the current branch in the current checkout; leave the code uncommitted, with no new branch, and no push or PR required.
-- **T1:** Write 1-5 outcome-level tickets without a brief, each with 2-5 scenario titles describing the behavior to check. Implement each ticket in its own worktree, in parallel when dependencies allow; each ticket gets its own PR and closes after merge.
-- **T2:** Write a short brief (`spec.md`) and several outcome-level tickets, starting with a working skeleton in ticket 00. Implement each ticket in its own worktree, in parallel when dependencies allow; approve the plan once, then close each ticket after merge.
+- **T1:** Write 1-5 outcome-level tickets without a brief, each with 2-5 scenario titles describing the behavior to check. Implement each ticket in its own worktree, or directly in the current checkout when that is free; in parallel when dependencies allow; each ticket gets its own PR and closes after merge.
+- **T2:** Write a short brief (`spec.md`) and several outcome-level tickets, starting with a working skeleton in ticket 00. Implement each ticket in its own worktree, or directly in the current checkout when that is free; in parallel when dependencies allow; approve the plan once, then close each ticket after merge.
 
 Ask: **Which tier do you want: T0, T1 or T2?** STOP and wait for my explicit choice. A chat "yes" is not a tier choice. If I already explicitly chose a tier for this scope, use that choice. After my choice, propose a short lowercase kebab-case slug.
 
 ## Write the plan
 
-Write into `<features dir>/<slug>/`. The plan reflects this session only: settled decisions, not new design; do not invent contracts, schemas or per-file changes. Ask any unsettled decision that writing raises. Plan files stand on their own: never mention the grill, its questions or this chat; state each decision with its reason.
+Write into `<features dir>/<slug>/`. Write only the plan files: `spec.md` (T2) and `tickets/NN-*.md`. Do **not** create `feature.json` or `progress.json` — the `/dt-approve plan` step generates both in the same folder; a pre-existing `feature.json` makes the extension treat the project as already existing and blocks approval (`/dt-resume` selects existing projects, it does not approve a pending plan). The plan reflects this session only: settled decisions, not new design; do not invent contracts, schemas or per-file changes. Ask any unsettled decision that writing raises. Plan files stand on their own: never mention the grill, its questions or this chat; state each decision with its reason.
 
 Testing: plan a small essential regression suite, not 100% test coverage or a coverage percentage target. Name only critical changed paths, fixed bugs and concrete high-risk failures; preserve required repository checks.
 

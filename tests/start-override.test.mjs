@@ -29,8 +29,9 @@ function fixture(t) {
   const ok = (cwd, ...args) => { const r = dt(cwd, ...args); assert.equal(r.status, 0, r.stderr); return r; };
   const progress = () => JSON.parse(fs.readFileSync(progressFile, "utf8"));
   const save = (value) => fs.writeFileSync(progressFile, JSON.stringify(value));
-  // Starts ticket 00 in its worktree and claims it there for the owner.
-  const startInWorktree = (owner) => { ok(main, "next", "demo", "--ticket", "00", "--owner", owner); ok(wt("00"), "next", "demo", "--ticket", "00", "--owner", owner); };
+  // Makes the main checkout unusable in place (off the main branch), starts ticket 00 in
+  // its worktree and claims it there for the owner, then returns the main checkout to main.
+  const startInWorktree = (owner) => { git(main, "switch", "-c", "wip"); ok(main, "next", "demo", "--ticket", "00", "--owner", owner); ok(wt("00"), "next", "demo", "--ticket", "00", "--owner", owner); git(main, "switch", "main"); };
   return { main, wt, feature, progressFile, dt, ok, progress, save, git, env, startInWorktree };
 }
 
@@ -66,7 +67,9 @@ test("ticket starts share one git status snapshot per command, including clean r
   const started = check();
   assert.equal(started.status, 0, started.stderr);
   assert.equal(f.progress().tickets["01"].branch, "ticket/demo-01");
-  assert.ok(fs.existsSync(f.wt("01")));
+  assert.equal(f.git(f.main, "branch", "--show-current"), "ticket/demo-01", "a free main checkout hosts the ticket in place");
+  assert.equal(f.progress().tickets["01"].claim.checkout, fs.realpathSync(f.main));
+  assert.equal(fs.existsSync(f.wt("01")), false);
 });
 
 test("dirty start warnings show checkout, change counts and a bounded path list without changing files", (t) => {
@@ -114,7 +117,8 @@ test("start preflight is read-only and reports every dependency, overlap, unsafe
   assert.equal(fs.existsSync(f.wt("01")), false);
   const started = f.ok(f.main, "next", "demo", "--ticket", "01", "--owner", "here", "--override");
   assert.match(started.stderr, /WARNING/);
-  assert.equal(f.git(f.wt("01"), "branch", "--show-current"), "ticket/demo-01");
+  assert.equal(f.git(f.main, "branch", "--show-current"), "ticket/demo-01", "override still runs in the free main checkout");
+  assert.equal(f.progress().tickets["01"].claim.checkout, fs.realpathSync(f.main));
   assert.equal(f.progress().gates.G2.state, "pending", "override is not plan approval");
   assert.equal(f.progress().tickets["00"].claim.owner, "other");
 });
@@ -172,16 +176,16 @@ test("completed and merged ticket starts require explicit override and preserve 
 });
 
 test("reset-to-todo work reuses its saved branch without bypassing fresh start checks", (t) => {
-  const f = fixture(t), wt = f.wt("00");
+  const f = fixture(t);
   f.ok(f.main, "next", "demo", "--ticket", "00", "--owner", "old");
   const branch = f.progress().tickets["00"].branch;
   f.ok(f.main, "progress", "demo", "--ticket", "00", "--owner", "old", "--status", "todo", "--release-claim");
   const raw = f.progress(); raw.gates.G2.state = "pending"; f.save(raw);
-  const checked = JSON.parse(f.ok(wt, "next", "demo", "--ticket", "00", "--owner", "new", "--check-only", "--json").stdout);
+  const checked = JSON.parse(f.ok(f.main, "next", "demo", "--ticket", "00", "--owner", "new", "--check-only", "--json").stdout);
   assert.match(checked.warnings.join("\n"), /plan approval/);
-  assert.notEqual(f.dt(wt, "next", "demo", "--ticket", "00", "--owner", "new").status, 0);
+  assert.notEqual(f.dt(f.main, "next", "demo", "--ticket", "00", "--owner", "new").status, 0);
   raw.gates.G2.state = "approved"; f.save(raw);
-  assert.match(f.ok(wt, "next", "demo", "--ticket", "00", "--owner", "new").stdout, /resume/);
+  assert.match(f.ok(f.main, "next", "demo", "--ticket", "00", "--owner", "new").stdout, /resume/);
   assert.equal(f.progress().tickets["00"].branch, branch);
 });
 

@@ -74,8 +74,11 @@ export function nextCommands(view, logic) {
 	const awaiting = s.tickets.filter((t) => ticketPending(s.prog.tickets[t.id]));
 	if (awaiting.length) return [CHECK_MERGED];
 	// Finish review before proposing more implementation, even if another ticket is ready.
-	const review = s.tickets.filter((t) => s.st[t.id].status === "review");
+	const review = s.tickets.filter((t) => s.st[t.id].status === "review" && s.prog.tickets[t.id]?.acceptance?.state !== "changes");
 	if (review.length) return review.map((t) => `/dt-review ${t.id}`);
+	// A review that already requested changes needs its fixes applied, not another review.
+	const changes = s.tickets.find((t) => s.st[t.id].status === "review" && s.prog.tickets[t.id]?.acceptance?.state === "changes");
+	if (changes) return [`/dt-lane ${changes.id}`];
 	// The picker checks claims/checkout before selection; never name another agent's build.
 	try { logic.pickReady(s.tickets, s.st); return ["/dt-lane"]; } catch { /* no runnable tickets */ }
 	if (s.tickets.some((t) => s.st[t.id].status === "in_progress")) return ["/dt-lane"];

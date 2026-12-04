@@ -1,6 +1,6 @@
 # dev-turbo for pi (v0.4)
 
-This version works in any GitHub repository: T1/T2 tickets run in their own worktrees, get GitHub issues and open ready PRs. The Atoms version, with fixed lane clones and Jira, lives in `~/code/dev-turbo-atoms`; install only one of them in a Pi instance.
+This version works in any GitHub repository: T1/T2 tickets run directly in the current checkout when it is free, or in their own worktrees otherwise, and get GitHub issues and open ready PRs. The Atoms version, with fixed lane clones and Jira, lives in `~/code/dev-turbo-atoms`; install only one of them in a Pi instance.
 
 Prompt templates, one zero-dependency script and extensions for help, read-only status, resume, a selected session project and local argument autocomplete. Files are the memory; you hold the approvals.
 
@@ -37,8 +37,9 @@ Move forward with a `/dt-*` command. Chat is for questions and adjustments; a ch
 - `/dt-lane`:
   - Opens the ticket picker; choose a ready ticket
   - Shows a short description of the ticket and asks you to confirm
-  - Creates the worktree `../<repo>.lane-<id>` on branch `ticket/<slug>-<id>`, then asks you to open pi there
-- In the worktree: `/dt-resume`, then `/dt-lane <id>`:
+  - When the main checkout is free (on the main branch, clean, unclaimed), creates branch `ticket/<slug>-<id>` right there and you implement in this checkout
+  - Otherwise it creates the worktree `../<repo>.lane-<id>` and asks you to open pi there
+- In the current checkout (or the worktree): `/dt-resume`, then `/dt-lane <id>`:
   - Claims the ticket, then reviews the requirements with you and waits for your confirmation
   - Writes failing scenarios, implements until they pass, verifies, pushes and opens a PR ready for review, linked to the ticket's GitHub issue
 - Edit the PR description if needed
@@ -60,7 +61,7 @@ Move forward with a `/dt-*` command. Chat is for questions and adjustments; a ch
 
 - Ask for reviews on GitHub; the PR is already ready for review
 - After approval, merge it yourself
-- `/dt-check-merged` closes every ticket whose PRs are all merged and removes their worktrees; tickets that depended on them become ready
+- `/dt-check-merged` closes every ticket whose PRs are all merged and removes their worktrees (an in-place ticket just returns the main checkout to its main branch); tickets that depended on them become ready
 - Back to step 2 for the next ticket
 
 ### Any time
@@ -81,7 +82,7 @@ See [workflow.md](workflow.md) for the detailed map.
 |---|---|
 | `/dt-start <task>` | Grill, choose the tier, then write the brief and tickets. Clears the current selection. |
 | `/dt-approve plan` | Approve a new plan (creates and selects the project), and start ticket 00 for T0 with the same confirmation. Also honors legacy pending plan gates without starting work. |
-| `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in lanes. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
+| `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
 | `/dt-close <ticket> <reason>` | Force close an in-progress or review ticket without merge or test checks. Keeps code, branch, PRs and the GitHub issue; releases its claim. |
 | `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
@@ -203,7 +204,7 @@ dt.mjs resume [<slug>]                    list features, or a short brief of one
 dt.mjs progress <slug> [--ticket ID] ...  show or update the current state in progress.json
 dt.mjs migrate-progress <slug>            migrate legacy ticket lanes to optional worktree paths
 dt.mjs status <slug>                      kanban + DAG + unsafe pairs
-dt.mjs next <slug> --owner ID [--ticket ID] [--force]   claim a ready ticket, then branch or create a worktree
+dt.mjs next <slug> --owner ID [--ticket ID] [--force]   claim a ready ticket; branch in the current checkout when free, else create a worktree
 dt.mjs gate <slug> <0|2|3> approve|change|pending   record plan approval (0 new, 2 revised) or ticket closure (3)
 dt.mjs pr <slug> <ID> --body-file F       open and record the PR, ready for review
 dt.mjs comment --body-file F              manually post a PR comment (not used by /dt-review)
@@ -213,7 +214,7 @@ dt.mjs selftest                           test the pure logic
 
 `--dry-run` prints the git/gh commands instead of running them, without claiming a ticket. Rules it enforces: checkout ownership, `blocked_by` done, no shared `touches`, no `unsafe_with` pair, T1/T2 lanes only from the main checkout; T0 tickets stay on the current branch, with no Git changes or clean-tree check. Feature docs inside the repo never count as uncommitted changes.
 
-Tickets no longer save a `lane` field. Active ownership lives in `claim.checkout`; lane labels come from the current branches in ticket worktrees, not historical assignments. Tickets optionally save an absolute `worktree` path for resume and cleanup after a claim is released (`progress --ticket ID --worktree PATH`). Legacy lane numbers are discarded on read; legacy absolute paths migrate to `worktree`. Run `dt.mjs migrate-progress <slug>` to persist that migration under the progress lock without changing claims, approvals, timestamps or other saved state.
+Tickets no longer save a `lane` field. Active ownership lives in `claim.checkout`; lane labels come from the current branches in ticket worktrees, not historical assignments. Tickets optionally save an absolute `worktree` path for resume and cleanup after a claim is released (`progress --ticket ID --worktree PATH`). A ticket started in the free main checkout saves that checkout as its `worktree`, and closing it after merge switches the main checkout back to the main branch instead of removing anything. Legacy lane numbers are discarded on read; legacy absolute paths migrate to `worktree`. Run `dt.mjs migrate-progress <slug>` to persist that migration under the progress lock without changing claims, approvals, timestamps or other saved state.
 
 ## Install
 ```

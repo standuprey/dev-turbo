@@ -159,14 +159,31 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 				const { project } = initial;
 				lock = await acquireLock(initial.repo, project.slug);
 				const fresh = await view(ctx);
-				const candidates = closable(fresh.snapshot);
+				// A PR opened outside `dt.mjs pr` (or whose record was never saved) stays
+				// invisible to the saved-PR check. Fall back: any active ticket with a
+				// saved branch is looked up on GitHub, and matching PRs are recorded so
+				// the merge check can still close the ticket.
+				for (const t of fresh.snapshot.tickets as { id: string }[]) {
+					const saved = fresh.snapshot.prog.tickets[t.id];
+					if (!saved || saved.status === "done" || saved.reopened || !saved.branch || saved.prs?.length) continue;
+					try {
+						const listed = await exec("gh", ["pr", "list", "--repo", fresh.repo.key, "--head", saved.branch, "--state", "all", "--json", "number"], ctx);
+						const numbers: string[] = [];
+						for (const pr of JSON.parse(listed || "[]") as { number?: number }[]) {
+							if (pr.number && /^[1-9]\d*$/.test(String(pr.number))) numbers.push(String(pr.number));
+						}
+						if (numbers.length) await exec("node", [dt, "progress", project.slug, "--ticket", t.id, ...numbers.flatMap((n) => ["--pr", n])], ctx);
+					} catch { /* discovery is best-effort; recorded PRs are still verified below */ }
+				}
+				const afterDiscover = await view(ctx);
+				const candidates = closable(afterDiscover.snapshot);
 				if (!candidates.length) {
-					pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\n${fresh.snapshot.tickets.some((t: { id: string }) => fresh.snapshot.prog.tickets[t.id]?.reopened) ? "Reopened tickets need a fresh PR before merge-based closure; previously merged PRs are retained, not reused as new acceptance." : "No open tickets have saved PRs."}\n\n## Next commands\n${nextCommandText(nextCommands(fresh, fresh.logic))}` });
+					pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\n${afterDiscover.snapshot.tickets.some((t: { id: string }) => afterDiscover.snapshot.prog.tickets[t.id]?.reopened) ? "Reopened tickets need a fresh PR before merge-based closure; previously merged PRs are retained, not reused as new acceptance." : "No open tickets have saved PRs."}\n\n## Next commands\n${nextCommandText(nextCommands(afterDiscover, afterDiscover.logic))}` });
 					return;
 				}
 				const rows: string[] = [];
 				for (const t of candidates as { id: string; title: string }[]) {
-					const saved = fresh.snapshot.prog.tickets[t.id];
+					const saved = afterDiscover.snapshot.prog.tickets[t.id];
 					const states: string[] = [];
 					let allMerged = true;
 					for (const pr of saved.prs) {

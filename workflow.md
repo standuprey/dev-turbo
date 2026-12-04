@@ -63,7 +63,7 @@ Dependent implementation tickets use `blocked_by` and leave the unresolved appro
 
 | | |
 |---|---|
-| T1/T2 lanes | worktrees `../<repo>.lane-<id>`, created by `dt.mjs next` from the main checkout |
+| T1/T2 lanes | the current checkout when it is free (main branch, clean, unclaimed) on branch `ticket/<slug>-<id>`, else worktrees `../<repo>.lane-<id>`, both created by `dt.mjs next` from the main checkout |
 | T0 | the current branch, with no new branch or commits |
 | feature docs | `docs/features/<slug>/` in the main checkout; commit T1/T2 tickets before starting lanes |
 | work items | tickets + GitHub issue per ticket (T1/T2), plus a feature issue (T2) |
@@ -71,7 +71,7 @@ Dependent implementation tickets use `blocked_by` and leave the unresolved appro
 
 Ticket starts report policy conflicts as warnings. Selecting Start anyway, `/dt-lane <id> override` or CLI `next --override` explicitly bypasses dependencies, unsafe/shared-module constraints, saved blockers, plan gates, ownership/checkout rules and completed-work guards. Override is not plan approval and does not stop agents or discard files; invalid data, the progress lock and native Git/API failures still need valid inputs or repair. Takeover fences the displaced owner, and other active claims are retained when sharing a checkout. Reopened work requires a fresh PR before merge-based closure.
 
-Ticket progress stores no historical lane assignment. `claim.checkout` protects active work; an optional `worktree` path persists for resume and cleanup.
+Ticket progress stores no historical lane assignment. `claim.checkout` protects active work; an optional `worktree` path persists for resume and cleanup. An in-place ticket claims the main checkout itself and its `worktree` points there; closing it after merge switches the main checkout back to the main branch and deletes the local ticket branch.
 
 ## Remaining slices
 
