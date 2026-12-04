@@ -35,7 +35,7 @@ export default async function (pi: ExtensionAPI) {
       }
       try {
         const logic = await load(pathToFileURL(dt).href);
-        const repo = logic.resolveRepo(ctx.cwd);
+        const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd);
         const project = restoreProject(branch, repo);
         if (!project) throw new Error("The saved project does not match this repository. Select it with /dt-resume.");
         const plan = slicePlan(logic.readFeatureStatus(repo, project.slug), { all: option === "all", pickReady: logic.pickReady });

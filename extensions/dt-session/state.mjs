@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 export const ENTRY = "dt-project";
 export const TYPES = ["web", "device", "service", "cli", "mixed"];
 export const COMMANDS = new Set(["dt-lane", "dt-review", "dt-revise", "dt-staging-test"]);
@@ -50,4 +53,30 @@ export function sessionCommand(text, slug) {
 		.replace(/\/dt-approve (?:architecture|slices|scope)(?=\s|$)/g, "/dt-approve plan")
 		.replace(new RegExp(`(/dt-(?:revise|lane|review|status|staging-test)) ${slug}(?=\\s|$)`, "g"), "$1")
 		.replace(/\/dt-lane next(?=\s|$)/g, "/dt-lane").trim();
+}
+
+export function hasConfiguredPlugins(dtDir) {
+	const configPath = join(dtDir, "config.json");
+	if (!existsSync(configPath)) return false;
+	try {
+		const c = JSON.parse(readFileSync(configPath, "utf8"));
+		const nonEmpty = (v) => Array.isArray(v) ? v.length > 0 : Boolean(v);
+		if (nonEmpty(c?.plugins) || nonEmpty(c?.defaults?.plugins)) return true;
+		return Object.values(c?.repos || {}).some((r) => nonEmpty(r?.plugins));
+	} catch { return false; }
+}
+
+export function renderPluginPromptContext(repo, command = "") {
+	const docs = repo?.pluginDocs;
+	if (!docs) return "";
+	const sections = [];
+	const names = repo.plugins?.length ? repo.plugins.join(", ") : "custom";
+	sections.push(`Active dev-turbo plugin(s): ${names}. The plugin guidance below applies to this repository (${repo.key}) and takes precedence over generic ~/.pi/agent/dt/AGENTS.md and generic prompt defaults where they differ.`);
+	for (const file of docs.agents || []) {
+		try { sections.push(readFileSync(file, "utf8").trim()); } catch { /* skip unreadable */ }
+	}
+	for (const file of (command && docs.prompts?.[command]) || []) {
+		try { sections.push(readFileSync(file, "utf8").trim()); } catch { /* skip unreadable */ }
+	}
+	return sections.length > 1 ? sections.join("\n\n") : "";
 }

@@ -9,18 +9,18 @@ const short = (value) => text(value).length > 100 ? text(value).slice(0, 99) + "
 const bullets = (values) => [...new Set(values.filter(Boolean))].slice(0, 3).map((value) => "• " + cell(value)).join(" · ");
 
 const progressLabels = { next: "Saved handover", todo: "Todo", prs: "PRs", issues: "Issues", url: "URL", updated: "Last updated", checked: "Last checked", acquired: "Acquired", worktree: "Worktree" };
-const progressLabel = (key) => progressLabels[key] || key.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+const progressLabel = (key, extra = {}) => extra[key] || progressLabels[key] || key.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 const progressText = (value) => text(String(value)).replace(/[\\`*\[\]<>]/g, "\\$&");
 
-function progressField(label, value, depth = 0) {
+function progressField(label, value, depth = 0, extra = {}) {
 	if (value == null || value === "") return [];
 	const prefix = `${"  ".repeat(depth)}- `;
 	if (typeof value === "object") {
 		const children = Array.isArray(value)
 			? value.flatMap((item, index) => typeof item === "object" && item !== null
-				? progressField(`Entry ${index + 1}`, item, depth + 1)
-				: progressField("", item, depth + 1))
-			: Object.entries(value).flatMap(([key, item]) => progressField(progressLabel(key), item, depth + 1));
+				? progressField(`Entry ${index + 1}`, item, depth + 1, extra)
+				: progressField("", item, depth + 1, extra))
+			: Object.entries(value).flatMap(([key, item]) => progressField(progressLabel(key, extra), item, depth + 1, extra));
 		return children.length ? [`${prefix}**${label}:**`, ...children] : [];
 	}
 	const display = typeof value === "boolean" ? (value ? "Yes" : "No") : progressText(value);
@@ -50,8 +50,9 @@ export function currentLaneTicket(project, snapshot, repo) {
 	const onBranch = unique(branchMatches);
 	if (onBranch) return onBranch;
 	const real = (path) => { try { return realpathSync(path); } catch { return resolve(path); } };
+	const usesWorktrees = repo?.workspace?.usesWorktrees !== false;
 	const checkoutMatches = repo.root ? snapshot.tickets.filter(({ id }) => {
-		const checkout = saved(id).claim?.checkout || saved(id).worktree;
+		const checkout = saved(id).claim?.checkout || (usesWorktrees ? saved(id).worktree : "");
 		return checkout && real(checkout) === real(repo.root);
 	}).map(({ id }) => id) : [];
 	const inCheckout = unique(checkoutMatches);
@@ -61,7 +62,7 @@ export function currentLaneTicket(project, snapshot, repo) {
 	throw new Error("No ticket found for the current lane in the selected project. Use /dt-status <id> or /dt-lane.");
 }
 
-export function renderTicketProgress(snapshot, id) {
+export function renderTicketProgress(snapshot, id, extraLabels = {}) {
 	const saved = snapshot.prog.tickets[id];
 	const lines = ["## Saved ticket progress", `Source: progress.json · checkpoint: ${text(snapshot.prog.updated) || "unknown"}. Local files only; PR states are saved observations.`];
 	if (snapshot.st[id]?.note) lines.push(text(snapshot.st[id].note));
@@ -70,7 +71,7 @@ export function renderTicketProgress(snapshot, id) {
 		lines.push("");
 		// Include unfamiliar fields too, without exposing raw JSON or empty defaults.
 		for (const [key, value] of Object.entries(saved)) {
-			lines.push(...progressField(progressLabel(key), key === "status" ? text(value).replaceAll("_", " ") : value));
+			lines.push(...progressField(progressLabel(key, extraLabels), key === "status" ? text(value).replaceAll("_", " ") : value, 0, extraLabels));
 		}
 	}
 	return lines.join("\n");

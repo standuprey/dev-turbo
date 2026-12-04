@@ -20,9 +20,10 @@ export default async function (pi: ExtensionAPI) {
 	pi.on("session_tree", (_event, ctx) => { currentCtx = ctx; });
 	const view = async (ctx: ExtensionContext, withRevision = false) => {
 		const logic = await load(pathToFileURL(dt).href);
-		const repo = logic.resolveRepo(ctx.cwd), branch = ctx.sessionManager.getBranch();
+		const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd), branch = ctx.sessionManager.getBranch();
 		const project = restoreProject(branch, repo), scope = scopeProposal(branch, repo);
 		const scopeFeature = scope && existsSync(join(repo.featuresBase, scope.slug, "feature.json")) ? JSON.parse(await readFile(join(repo.featuresBase, scope.slug, "feature.json"), "utf8")) : null;
+		if (scope && logic.validatePlanScope) logic.validatePlanScope(repo, scope);
 		const snapshot = project ? logic.readFeatureStatus(repo, project.slug) : null;
 		let revision, quickTicketContent;
 		if (withRevision) {
@@ -34,7 +35,7 @@ export default async function (pi: ExtensionAPI) {
 			if (scope?.tier === "T0") quickTicketContent = contents[files.findIndex((file: string) => file.includes(`${join(planDir!, "tickets")}/`))];
 			revision = createHash("sha256").update(JSON.stringify({ scope, project, contents })).digest("hex");
 		}
-		return { logic, repo, branch, project, scope, snapshot, revision, quickTicketContent, existingScope: Boolean(scopeFeature) };
+		return { logic, repo, branch, project, scope, snapshot, revision, quickTicketContent, existingScope: Boolean(scopeFeature?.tier) };
 	};
 	const exec = async (command: string, args: string[], ctx: ExtensionContext) => {
 		const r = await pi.exec(command, args, { cwd: ctx.cwd, timeout: 120000 });
@@ -77,7 +78,8 @@ export default async function (pi: ExtensionAPI) {
 				const title = NAMES[plan.name].label;
 				const startQuick = plan.id === 0 && plan.tier === "T0";
 				const startNote = startQuick ? "\nApproval also starts ticket 00 on the current branch of the current checkout, without committing. Start warnings require a separate decision." : "";
-				const extra = plan.id === 0 ? `\nConfirm project name: ${plan.slug}\n${plan.tier} · ${plan.type}` : "";
+				const pluginExtra = initial.logic.formatApprovalExtra ? initial.logic.formatApprovalExtra(initial.repo, initial.scope) : "";
+				const extra = plan.id === 0 ? `\nConfirm project name: ${plan.slug}\n${plan.tier} · ${plan.type}${pluginExtra}` : "";
 				const summary = (plan.id === 0 ? plan.note : initial.snapshot.prog.gates.G2?.note) || "Review the saved plan before confirming.";
 				if (!await ctx.ui.confirm(`Approve ${title}${startQuick ? " and start ticket 00" : ""}?`, `${plan.slug}${extra}\n${summary}${startNote}`)) return;
 				if (currentCtx?.sessionManager.getSessionId() !== session) throw new Error("Session changed while confirming. No approval was applied.");

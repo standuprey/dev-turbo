@@ -26,7 +26,7 @@ export function remainingStackWarnings(warnings, candidate) {
   return warnings.filter((warning) => warning !== blocked && warning !== suggested && !overlap.test(warning));
 }
 
-export async function chooseDependencyStack({ ctx, project, snapshot, id, readPreview = readTicketPreview }) {
+export async function chooseDependencyStack({ ctx, project, snapshot, id, readPreview = readTicketPreview, stackPrompt }) {
   const candidate = dependencyStackCandidate(project, snapshot, id);
   if (!candidate) return { action: "continue" };
   if (!ctx.hasUI) {
@@ -39,13 +39,16 @@ export async function chooseDependencyStack({ ctx, project, snapshot, id, readPr
   const wait = `Wait for ticket ${candidate.dependency} to merge`;
   const start = "Start without stacking";
   const links = candidate.prs.map((pr) => pr.url || `PR #${pr.number}`).join(" · ");
-  const selected = await ctx.ui.select(`${summary}\n\nTicket ${candidate.ticket} is blocked by ${candidate.dependency} · ${candidate.title}, in review.\n${links ? links + "\n" : ""}Stacking branches off its review branch and targets it; merge it first, then retarget to main. Later updates may need conflict resolution.\nChoosing Stack also starts this ticket and accepts its dependency and shared-code warnings for ticket ${candidate.dependency}. Only unrelated start risks require another confirmation.`, [stack, wait, start]);
+  const promptInfo = typeof stackPrompt === "function" ? stackPrompt(project.slug, candidate) : stackPrompt;
+  const explanation = promptInfo?.selectExplanation || "Stacking branches off its review branch and targets it; merge it first, then retarget to main. Later updates may need conflict resolution.";
+  const selected = await ctx.ui.select(`${summary}\n\nTicket ${candidate.ticket} is blocked by ${candidate.dependency} · ${candidate.title}, in review.\n${links ? links + "\n" : ""}${explanation}\nChoosing Stack also starts this ticket and accepts its dependency and shared-code warnings for ticket ${candidate.dependency}. Only unrelated start risks require another confirmation.`, [stack, wait, start]);
   if (selected === stack) return { action: "stack", candidate, ticketContent: ticket.content };
   if (selected === start) return { action: "continue", declined: candidate };
   return { action: "stop" };
 }
 
-export function stackConsentMessage(slug, candidate) {
-  return { customType: "dt-stack-decision", display: true, details: { slug, ...candidate },
-    content: `User explicitly chose to stack PR for ${slug} ticket ${candidate.ticket} on ticket ${candidate.dependency}'s review branch${candidate.branch ? ` (${candidate.branch})` : ""}. Branch off that review head and target it, not main; preserve existing PR URLs and include merge sequencing. This choice also confirms starting the ticket and accepts its dependency and shared-code warnings for that review ticket; do not ask for those confirmations again. It is not permission to bypass any other blockers or setup. Verify the dependency's actual open PR and head before changing branches; follow Dependency in review instead of creating a new branch or PR from main. Save the agreed base and merge order in progress.` };
+export function stackConsentMessage(slug, candidate, stackPrompt) {
+  const promptInfo = typeof stackPrompt === "function" ? stackPrompt(slug, candidate) : stackPrompt;
+  const content = promptInfo?.consentContent || `User explicitly chose to stack PR for ${slug} ticket ${candidate.ticket} on ticket ${candidate.dependency}'s review branch${candidate.branch ? ` (${candidate.branch})` : ""}. Branch off that review head and target it, not main; preserve existing PR URLs and include merge sequencing. This choice also confirms starting the ticket and accepts its dependency and shared-code warnings for that review ticket; do not ask for those confirmations again. It is not permission to bypass any other blockers or setup. Verify the dependency's actual open PR and head before changing branches; follow Dependency in review instead of creating a new branch or PR from main. Save the agreed base and merge order in progress.`;
+  return { customType: "dt-stack-decision", display: true, details: { slug, ...candidate }, content };
 }

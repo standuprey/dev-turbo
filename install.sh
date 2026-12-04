@@ -14,11 +14,11 @@ DT="$PI/dt"
 EXTENSIONS="$PI/extensions"
 
 command -v node >/dev/null || { echo "node 18+ is required"; exit 1; }
-mkdir -p "$PROMPTS" "$DT/overlays" "$DT/features" "$EXTENSIONS"
+mkdir -p "$PROMPTS" "$DT/overlays" "$DT/features" "$DT/plugins" "$EXTENSIONS"
 cp "$KIT"/prompts/dt-*.md "$PROMPTS"/
 # Remove obsolete prompts when upgrading: dt-start writes the plan, dt-revise changes it, dt-lane builds every tier.
 for old in dt-grill dt-status dt-accept dt-final-check dt-spec dt-slice dt-amend dt-drift dt-quick; do rm -f "$PROMPTS/$old.md"; done
-cp "$KIT"/dt.mjs "$KIT"/checkout-sessions.mjs "$DT"/
+cp "$KIT"/dt.mjs "$KIT"/plugins.mjs "$KIT"/checkout-sessions.mjs "$DT"/
 cp "$KIT"/AGENTS.md "$DT"/AGENTS.md
 cp "$KIT"/README.md "$DT"/README.md
 cp "$KIT"/overlays/*.md "$DT"/overlays/

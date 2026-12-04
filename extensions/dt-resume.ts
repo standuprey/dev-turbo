@@ -163,7 +163,7 @@ export default async function (pi: ExtensionAPI) {
 			let commandsText = "Unavailable: could not read the local workflow state.";
 			try {
 				const logic = await load(pathToFileURL(DT).href);
-				const repo = logic.resolveRepo(ctx.cwd);
+				const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd);
 				const snapshot = logic.readFeatureStatus(repo, slug);
 				commandsText = nextCommandText(nextCommands({ project: { slug, tier: snapshot.feature.tier }, snapshot, branch: ctx.sessionManager.getBranch() }, logic));
 			} catch { /* Report the snapshot gap without inventing a workflow transition. */ }

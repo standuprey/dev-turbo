@@ -28,6 +28,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { otherCheckoutSessions } from "./checkout-sessions.mjs";
+import {
+  attachPlugins, collectHookArray, collectHookObject, configuredPluginSpecs,
+  getPluginCommands, getPlugins, getWorkspace, loadPluginsForRepo, loadPluginsForSpecs,
+  resolvePluginDocs, runHookAll, runHookFirst,
+} from "./plugins.mjs";
 
 const HOME = os.homedir();
 const DT_DIR = process.env.DT_DIR || path.join(HOME, ".pi", "agent", "dt");
@@ -87,25 +92,107 @@ function mainBranch(root) {
   fail("cannot determine the main branch: run `git remote set-head origin -a`");
 }
 
-export function resolveRepo(cwd = process.cwd(), config = loadConfig()) {
+export function resolveRepo(cwd = process.cwd(), config = loadConfig(), plugins = []) {
   const root = git(["rev-parse", "--show-toplevel"], { cwd, soft: true });
   if (!root) fail("not inside a git repository");
   const url = git(["remote", "get-url", "origin"], { cwd: root, soft: true }) || root;
   const key = repoKeyFromUrl(url);
   const entry = config.repos?.[key] || {};
   const defaults = config.defaults || {};
-  const gitDir = path.resolve(root, git(["rev-parse", "--git-dir"], { cwd: root }));
-  const common = path.resolve(root, git(["rev-parse", "--git-common-dir"], { cwd: root }));
-  const isWorktree = gitDir !== common;
-  const mainRoot = isWorktree ? path.dirname(common) : root;
-  return {
-    key, root, mainRoot, isWorktree,
+  const base = {
+    key, root,
     main: mainBranch(root),
     branch: git(["branch", "--show-current"], { cwd: root, soft: true }) || "",
     checks: entry.checks || defaults.checks || "",
-    // Always the main checkout's copy, so every ticket worktree shares one progress.json.
-    featuresBase: path.join(mainRoot, "docs", "features"),
   };
+  const workspace = getWorkspace(plugins);
+  let ctx;
+  if (workspace?.resolveRepo) {
+    const extra = workspace.resolveRepo(base, { entry, defaults, dtDir: DT_DIR, git, expand, fail });
+    ctx = { ...base, ...extra };
+  } else {
+    const gitDir = path.resolve(root, git(["rev-parse", "--git-dir"], { cwd: root }));
+    const common = path.resolve(root, git(["rev-parse", "--git-common-dir"], { cwd: root }));
+    const isWorktree = gitDir !== common;
+    const mainRoot = isWorktree ? path.dirname(common) : root;
+    ctx = {
+      ...base, mainRoot, isWorktree,
+      // Always the main checkout's copy, so every ticket worktree shares one progress.json.
+      featuresBase: path.join(mainRoot, "docs", "features"),
+    };
+  }
+  if (plugins.length) {
+    ctx.plugins = plugins.map((p) => p.name);
+    const docs = resolvePluginDocs(plugins);
+    if (docs) ctx.pluginDocs = docs;
+    const statusLabels = collectHookObject(plugins, "statusLabels", { ctx });
+    if (Object.keys(statusLabels).length) ctx.statusLabels = statusLabels;
+    if (workspace) {
+      ctx.workspace = {
+        usesWorktrees: workspace.usesWorktrees !== false,
+        allowCheckoutSwitch: Boolean(workspace.allowCheckoutSwitch),
+      };
+    }
+    attachPlugins(ctx, plugins);
+  }
+  return ctx;
+}
+
+export async function resolveRepoAsync(cwd = process.cwd(), config = loadConfig(), dtDir = process.env.DT_DIR || DT_DIR) {
+  const root = git(["rev-parse", "--show-toplevel"], { cwd, soft: true });
+  if (!root) fail("not inside a git repository");
+  const url = git(["remote", "get-url", "origin"], { cwd: root, soft: true }) || root;
+  const key = repoKeyFromUrl(url);
+  const plugins = await loadPluginsForRepo(key, config, dtDir);
+  return resolveRepo(cwd, config, plugins);
+}
+
+function pluginApi() {
+  return {
+    DT_DIR, MAX_TEXT, MAX_ITEMS,
+    fail, flag, opt, opts, expand, now, pad,
+    git, sh, run,
+    P, mustFeature, readJson, writeJson, withLock,
+    loadTickets, findTicket, loadProgress, updateProgress,
+    ticketOf, upsert, assertClaim, checkText, describe, ticketState,
+    notifyFeaturesWrite,
+    dry: () => DRY,
+  };
+}
+
+function notifyFeaturesWrite(ctx, slug, message) {
+  const workspace = getWorkspace(getPlugins(ctx));
+  workspace?.onFeaturesWrite?.(ctx, slug, message, pluginApi());
+}
+
+export function validatePlanProposal(ctx, params) {
+  const plugins = getPlugins(ctx);
+  const api = pluginApi();
+  const extra = {};
+  for (const res of runHookAll(plugins, "validatePlan", { ctx, slug: params.slug, tier: params.tier, type: params.type, params, api })) {
+    if (res && typeof res === "object") Object.assign(extra, res);
+  }
+  return extra;
+}
+
+export function validatePlanScope(ctx, scope) {
+  const plugins = getPlugins(ctx);
+  runHookAll(plugins, "validateScope", { ctx, scope, api: pluginApi() });
+}
+
+export function formatApprovalExtra(ctx, scope) {
+  const plugins = getPlugins(ctx);
+  return runHookAll(plugins, "formatApprovalExtra", { ctx, scope, api: pluginApi() }).filter(Boolean).join("");
+}
+
+export function nextCheckArgs(ctx, project, snapshot, id) {
+  const plugins = getPlugins(ctx);
+  return collectHookArray(plugins, "nextCheckArgs", { ctx, project, snapshot, id, api: pluginApi() });
+}
+
+export function getStackPrompt(ctx, slug, candidate) {
+  const plugins = getPlugins(ctx);
+  return runHookFirst(plugins, "stackPrompt", { ctx, slug, candidate, api: pluginApi() });
 }
 
 const P = (ctx, slug) => {
@@ -169,15 +256,18 @@ const ticketDefaults = () => ({ claim: null, status: "todo", next: "", blockers:
 export function emptyProgress() {
   return { version: 1, updated: "", next: "", blockers: [], todo: [], gates: {}, issues: [], tickets: {} };
 }
-export function migrateTicketLocations(raw = {}) {
+export function migrateTicketLocations(raw = {}, ctx = null) {
+  const workspace = ctx ? getWorkspace(getPlugins(ctx)) : null;
+  const dropOnly = workspace?.migrateTicket || ctx?.workspace?.usesWorktrees === false;
   return { ...raw, tickets: Object.fromEntries(Object.entries(raw.tickets || {}).map(([id, t]) => {
+    if (typeof workspace?.migrateTicket === "function") return [id, workspace.migrateTicket(t)];
     const { lane, ...saved } = t;
-    if (!saved.worktree && typeof lane === "string" && path.isAbsolute(lane)) saved.worktree = lane;
+    if (!dropOnly && !saved.worktree && typeof lane === "string" && path.isAbsolute(lane)) saved.worktree = lane;
     return [id, saved];
   })) };
 }
-export function normalizeProgress(raw = {}) {
-  raw = migrateTicketLocations(raw);
+export function normalizeProgress(raw = {}, ctx = null) {
+  raw = migrateTicketLocations(raw, ctx);
   const { drift, ...rest } = raw;   // the retired drift counter is dropped on the next save
   const prog = { ...emptyProgress(), ...rest, gates: { ...(raw.gates || {}) } };
   for (const k of ["blockers", "todo", "issues"]) if (!Array.isArray(prog[k])) prog[k] = [];
@@ -196,7 +286,7 @@ export function compactProgress(prog) {
 }
 export const ticketOf = (prog, id) => (prog.tickets[pad(id)] ||= ticketDefaults());
 
-const loadProgress = (ctx, slug) => normalizeProgress(readJson(P(ctx, slug).progress));
+const loadProgress = (ctx, slug) => normalizeProgress(readJson(P(ctx, slug).progress), ctx);
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function withLock(file, fn) {
@@ -231,7 +321,7 @@ export function forceCloseTicket(ctx, slug, id, reason) {
   if (typeof reason !== "string" || !reason.trim()) fail("/dt-close needs a reason");
   reason = checkText("reason", reason.trim());
   const ticket = findTicket(loadTickets(ctx, slug), id);
-  return updateProgress(ctx, slug, (prog) => {
+  const prog = updateProgress(ctx, slug, (prog) => {
     const saved = ticketOf(prog, ticket.id);
     if (!["in_progress", "review"].includes(saved.status)) fail(`ticket ${ticket.id} is ${saved.status}; only active tickets can be force closed`);
     const at = now();
@@ -239,6 +329,8 @@ export function forceCloseTicket(ctx, slug, id, reason) {
       acceptance: { state: "approved", forced: true, at, note: reason } });
     prog.next = "";
   });
+  notifyFeaturesWrite(ctx, slug, `dt: close ${slug} ticket ${ticket.id}`);
+  return prog;
 }
 
 /** Removes saved feature files only; repository checkouts, branches and remote records are untouched. */
@@ -256,11 +348,12 @@ function cmdMigrateProgress(ctx, slug) {
   const p = mustFeature(ctx, slug);
   withLock(p.progress, () => {
     const raw = readJson(p.progress);
-    const migrated = migrateTicketLocations(raw);
+    const migrated = migrateTicketLocations(raw, ctx);
     if (JSON.stringify(raw) === JSON.stringify(migrated)) { console.log(`already migrated: ${p.progress}`); return; }
     if (!DRY) writeJson(p.progress, migrated);
     console.log(`${DRY ? "would migrate" : "migrated"}: ${p.progress}`);
   });
+  notifyFeaturesWrite(ctx, slug, `dt: migrate-progress ${slug}`);
 }
 
 // ---------- refs: PRs and issues ----------
@@ -494,8 +587,9 @@ export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [
   return lines.join("\n");
 }
 
-export function resumeInstructions({ slug, dir, next }) {
-  const where = "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`); T0 tickets, planning and reviews run from the main checkout.";
+export function resumeInstructions({ slug, dir, next, ctx }) {
+  const workspace = ctx ? getWorkspace(getPlugins(ctx)) : null;
+  const where = workspace?.resumeWhere?.(ctx) || "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`); T0 tickets, planning and reviews run from the main checkout.";
   return [`Resume the dev-turbo feature "${slug}" from the brief above. This session has no other memory of it: the feature folder is the source of truth (${dir}: feature.json, spec.md, tickets/, progress.json).`,
     "",
     `1. Next step: ${next}`,
@@ -506,8 +600,10 @@ export function resumeInstructions({ slug, dir, next }) {
 
 // ---------- reading a feature ----------
 function laneInfo(ctx, slug) {
-  const prefix = `ticket/${slug}-`, laneOf = {}, labels = [];
   const saved = loadProgress(ctx, slug).tickets;
+  const workspace = getWorkspace(getPlugins(ctx));
+  if (workspace?.laneInfo) return workspace.laneInfo(ctx, slug, { saved, git, pad });
+  const prefix = `ticket/${slug}-`, laneOf = {}, labels = [];
   const tag = (b, label) => {
     if (!b) return;
     const id = Object.entries(saved).find(([, t]) => t.branch === b)?.[0] || (b.startsWith(prefix) ? b.slice(prefix.length) : "");
@@ -591,9 +687,13 @@ function listFeatures(ctx) {
 // ---------- commands ----------
 function cmdInfo(ctx) {
   if (flag("--json")) return console.log(JSON.stringify(ctx, null, 2));
-  const lines = [`repo: ${ctx.key}`, `root: ${ctx.root}${ctx.isWorktree ? " (worktree)" : ""}`, `main: ${ctx.main}`, `branch: ${ctx.branch || "(detached)"}`,
-    `features: ${ctx.featuresBase} (main checkout, committed)`,
-    `checks: ${ctx.checks || "(unset: ask once, then `dt.mjs config set checks \"<cmd>\"`)"}`];
+  const workspace = getWorkspace(getPlugins(ctx));
+  const lines = workspace?.infoLines
+    ? workspace.infoLines(ctx)
+    : [`repo: ${ctx.key}`, `root: ${ctx.root}${ctx.isWorktree ? " (worktree)" : ""}`, `main: ${ctx.main}`, `branch: ${ctx.branch || "(detached)"}`,
+      `features: ${ctx.featuresBase} (main checkout, committed)`,
+      `checks: ${ctx.checks || "(unset: ask once, then `dt.mjs config set checks \"<cmd>\"`)"}`];
+  if (ctx.plugins?.length) lines.push(`plugins: ${ctx.plugins.join(", ")}`);
   console.log(lines.join("\n"));
 }
 
@@ -617,7 +717,7 @@ function cmdResume(ctx, slug) {
   const d = collect(ctx, slug, { gh: !flag("--no-gh") });
   const { next, suggested } = nextOf(slug, d);
   const brief = renderBrief({ slug, ...d, lanes: laneInfo(ctx, slug).labels, next, suggested });
-  const instructions = resumeInstructions({ slug, dir: d.p.dir, next });
+  const instructions = resumeInstructions({ slug, dir: d.p.dir, next, ctx });
   if (flag("--json")) console.log(JSON.stringify({ slug, dir: d.p.dir, phase: d.phase, next, suggested, brief, instructions }, null, 2));
   else if (flag("--prompt")) console.log(`${brief}\n\n${instructions}`);
   else console.log(brief);
@@ -636,14 +736,22 @@ function checkList(name, values) {
 
 function cmdProgress(ctx, slug) {
   mustFeature(ctx, slug);
+  const plugins = getPlugins(ctx);
+  const workspace = getWorkspace(plugins);
+  const api = pluginApi();
   const id = opt("--ticket") ? pad(opt("--ticket")) : null;
   if (id) findTicket(loadTickets(ctx, slug), id);
-  if (flag("--lane")) fail("--lane was removed; use --worktree PATH");
-  if (!PROGRESS_UPDATES.some(flag)) {
+  const allowWorktree = workspace?.allowWorktreeFlag !== false;
+  if (flag("--lane")) fail(workspace?.laneFlagError || "--lane was removed; use --worktree PATH");
+  if (!allowWorktree && flag("--worktree")) fail(workspace?.worktreeFlagError || "--worktree is not supported");
+  const extraFlags = collectHookArray(plugins, "progressFlags", { ctx });
+  const updateFlags = [...PROGRESS_UPDATES, ...extraFlags];
+  if (!updateFlags.some(flag)) {
     const prog = compactProgress(loadProgress(ctx, slug));
     return console.log(JSON.stringify(id ? { ticket: id, ...(prog.tickets[id] || { status: "todo" }) } : prog, null, 2));
   }
-  if (!id && ["--verification", "--status", "--branch", "--worktree", "--pr", "--remove-pr"].some(flag)) fail("--verification, --status, --branch, --worktree and --pr need --ticket ID");
+  const ticketOnly = allowWorktree ? ["--verification", "--status", "--branch", "--worktree", "--pr", "--remove-pr"] : ["--verification", "--status", "--branch", "--pr", "--remove-pr"];
+  if (!id && ticketOnly.some(flag)) fail(`${ticketOnly.slice(0, -1).join(", ")} and ${ticketOnly.at(-1)} need --ticket ID`);
   const status = opt("--status");
   if (status && !STATUSES.includes(status)) fail(`--status must be one of ${STATUSES.join(", ")}`);
   const next = flag("--next") ? checkText("next", opt("--next", "")) : null;
@@ -653,9 +761,13 @@ function cmdProgress(ctx, slug) {
   const useGh = !flag("--no-gh") && !DRY;
   const prs = opts("--pr").map((ref) => { const parsed = parsePrRef(ref); return (useGh && ghPr(ctx, parsed.url || parsed.number)) || parsed; });
   const issues = opts("--issue").map(parseIssue);
+  const pluginUpdates = plugins.map((p) => p?.hooks?.parseProgressUpdate?.({ ctx, slug, id, api }));
   const prog = updateProgress(ctx, slug, (prog) => {
     const e = id ? ticketOf(prog, id) : prog;
     if (id) assertClaim(e, opt("--owner"));
+    for (let i = 0; i < plugins.length; i++) {
+      plugins[i]?.hooks?.applyProgressUpdate?.({ ctx, slug, id, entry: e, prog, parsed: pluginUpdates[i], owner: opt("--owner"), api });
+    }
     if (flag("--release-claim")) {
       if (!opt("--owner")) fail("--release-claim needs --owner");
       if (id) e.claim = null;
@@ -670,7 +782,7 @@ function cmdProgress(ctx, slug) {
       if (verification !== null) e.verification = verification;
       if (status) e.status = status;
       if (flag("--branch")) e.branch = checkText("branch", opt("--branch", ""));
-      if (flag("--worktree")) {
+      if (allowWorktree && flag("--worktree")) {
         const worktree = checkText("worktree", opt("--worktree", ""));
         if (worktree && !path.isAbsolute(worktree)) fail("--worktree needs an absolute path");
         if (worktree) e.worktree = worktree;
@@ -683,6 +795,7 @@ function cmdProgress(ctx, slug) {
       e.updated = now();
     }
   });
+  notifyFeaturesWrite(ctx, slug, `dt: progress ${slug}${id ? ` ticket ${id}` : ""}`);
   const shown = compactProgress(prog);
   console.log(`${DRY ? "(dry-run) would save" : "saved"} ${id ? `ticket ${id}` : "feature"} progress for ${slug}:\n${JSON.stringify(id ? shown.tickets[id] || { status: "todo" } : { next: shown.next, blockers: shown.blockers, todo: shown.todo, issues: shown.issues }, null, 2)}`);
 }
@@ -708,13 +821,17 @@ function ticketState(e) {
   return lines.length ? `\nsaved state (${ago(e.updated)}):\n${lines.join("\n")}` : "";
 }
 function describe(ctx, slug, t, where) {
+  const overlayType = t.verify || "service";
+  const overlay = ctx.pluginDocs?.overlays?.[overlayType] || path.join(DT_DIR, "overlays", `${overlayType}.md`);
   return [`ticket ${t.id} "${t.title}" (${t.kind}) ${where}`, `  ticket: ${t.file}`, `  touches: ${t.touches.join(", ") || "(none listed)"}`,
-    `  overlay: ${path.join(DT_DIR, "overlays", `${t.verify || "service"}.md`)}`, `  checks: ${ctx.checks || "(unset)"}`,
+    `  overlay: ${overlay}`, `  checks: ${ctx.checks || "(unset)"}`,
     `  progress: dt.mjs progress ${slug} --ticket ${t.id} ...`].join("\n");
 }
 
 // Feature docs kept in the repo are workflow state, not code: they never block branching.
 function dirty(ctx) {
+  const workspace = getWorkspace(getPlugins(ctx));
+  if (workspace?.dirty) return workspace.dirty(ctx, { git });
   const rel = path.relative(ctx.root, ctx.featuresBase);
   const exclude = rel && !rel.startsWith("..") ? [`:(exclude)${rel}`] : [];
   // NUL separators preserve spaces, newlines and rename paths without terminal escapes.
@@ -752,6 +869,11 @@ function assertClaim(saved, owner) {
 
 function cmdNext(ctx, slug) {
   mustFeature(ctx, slug);
+  const plugins = getPlugins(ctx);
+  const workspace = getWorkspace(plugins);
+  const api = pluginApi();
+  const usesWorktrees = workspace?.usesWorktrees !== false;
+  const allowSwitch = Boolean(workspace?.allowCheckoutSwitch);
   const wanted = opt("--ticket"), owner = opt("--owner");
   const override = flag("--override"), checking = flag("--check-only"), force = flag("--force");
   if (!owner && !DRY) fail("next needs --owner <session ID>; /dt-lane supplies it");
@@ -774,14 +896,19 @@ function cmdNext(ctx, slug) {
   const local = d.feature.tier === "T0";
   const current = Object.entries(d.prog.tickets).find(([, t]) => t.branch && t.branch === ctx.branch)?.[0] || (cur && pad(cur[1]));
   const switching = current && d.st[current]?.status !== "done" && wanted && pad(wanted) !== current;
-  enforce(switching, `this checkout is on ticket ${current}'s branch; finish it or use another lane`);
+  if (!allowSwitch) enforce(switching, `this checkout is on ticket ${current}'s branch; finish it or use another lane`);
   const savedWanted = wanted && d.prog.tickets[pad(wanted)];
   const resume = !switching && current && d.st[current]?.status !== "done" ? current
     : savedWanted?.branch && (["todo", "in_progress", "review"].includes(d.st[pad(wanted)]?.status) || override) ? pad(wanted)
     : local && savedWanted && ["in_progress", "review"].includes(d.st[pad(wanted)]?.status) ? pad(wanted) : null;
-  enforce(ctx.isWorktree && !resume && !local, "run this from the main checkout, not from a lane worktree");
+  if (workspace?.checkCheckoutLocation) {
+    workspace.checkCheckoutLocation({ ctx, slug, wanted, resume, local, prog: d.prog, enforce, pad });
+  } else {
+    enforce(ctx.isWorktree && !resume && !local, "run this from the main checkout, not from a lane worktree");
+  }
   enforce(!local && (!resume || switching || force || override) && checkoutDirty(), "working tree is not clean");
   let t, previous, branch, where, here;
+  const released = [];
   const reserve = (prog) => {
     legacyQuickPlan(d.feature, prog);
     const st = deriveStatuses(d.tickets, prog);
@@ -793,7 +920,7 @@ function cmdNext(ctx, slug) {
     const real = (p) => fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
     const occupied = Object.entries(prog.tickets).filter(([id, saved]) => id !== t.id && saved.claim?.checkout && real(saved.claim.checkout) === real(ctx.root));
     if (occupied.length || switching) {
-      enforce(true, `this checkout is claimed for ticket ${occupied[0]?.[0] || current}; finish it or use another lane`);
+      enforce(!allowSwitch || !wanted, `this checkout is claimed for ticket ${occupied[0]?.[0] || current}; finish it or use another lane`);
       enforce(checkoutDirty(), "working tree is not clean");
       let peers = [];
       try { peers = otherCheckoutSessions(ctx.root); }
@@ -801,25 +928,34 @@ function cmdNext(ctx, slug) {
       enforce(peers.length, `this checkout has another active session (PID ${peers.join(", ")}); stop it before switching tickets`);
       // An override shares the checkout rather than unfencing another active ticket.
       if (override && occupied.length) warnings.add(`this checkout also has ticket claims ${occupied.map(([id]) => id).join(", ")}; those agents are not stopped`);
+      if (allowSwitch && !override) for (const [id, saved] of occupied) {
+        released.push([id, saved.claim]);
+        saved.claim = null;
+      }
     }
     previous = { ...e };
-    const checkout = e.claim?.checkout || e.worktree;
+    const checkout = e.claim?.checkout || (usesWorktrees ? e.worktree : "");
     enforce(checkout && real(checkout) !== real(ctx.root), `ticket ${t.id} belongs to checkout ${checkout}; open pi there`);
     if (!force) enforce(e.claim && e.claim.owner !== owner, `ticket claimed by ${e.claim?.owner} in ${e.claim?.checkout}; takeover does not stop the previous agent`);
-    branch = e.branch || (local ? "" : `ticket/${slug}-${t.id}`);
+    runHookAll(plugins, "beforeNextReserve", { ctx, slug, ticket: t, entry: e, prog, feature: d.feature, wanted, resume, local, override, checking, enforce, api });
+    const hookBranch = runHookFirst(plugins, "branchName", { ctx, slug, ticket: t, entry: e, feature: d.feature, local, api });
+    branch = e.branch || (hookBranch !== undefined ? hookBranch : (local ? "" : `ticket/${slug}-${t.id}`));
     enforce(!local && resume && (!["in_progress", "review"].includes(e.status) || ctx.branch !== branch) && checkoutDirty(), "working tree is not clean");
-    here = local || ((override || checking) && (ctx.isWorktree || switching || (checkout && real(checkout) !== real(ctx.root)) || occupied.length));
-    where = here ? ctx.root : e.worktree || (resume ? ctx.root : path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${t.id}`));
-    if (!here && !resume) {
-      const rel = path.relative(ctx.root, P(ctx, slug).tickets);
-      enforce(git(["cat-file", "-e", `origin/${ctx.main}:${rel}`], { cwd: ctx.root, soft: true }) === null, `tickets are not on origin/${ctx.main} yet: commit and push ${rel} first`);
-      enforce(fs.existsSync(where), `${where} already exists`);
+    if (usesWorktrees) {
+      here = local || ((override || checking) && (ctx.isWorktree || switching || (checkout && real(checkout) !== real(ctx.root)) || occupied.length));
+      where = here ? ctx.root : e.worktree || (resume ? ctx.root : path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${t.id}`));
+      if (!here && !resume) {
+        const rel = path.relative(ctx.root, P(ctx, slug).tickets);
+        enforce(git(["cat-file", "-e", `origin/${ctx.main}:${rel}`], { cwd: ctx.root, soft: true }) === null, `tickets are not on origin/${ctx.main} yet: commit and push ${rel} first`);
+        enforce(fs.existsSync(where), `${where} already exists`);
+      }
+      if (!local && (ctx.isWorktree || !resume || (override && checkout))) e.worktree = where;
     }
-    if (!local && (ctx.isWorktree || !resume || (override && checkout))) e.worktree = where;
     if (override && (e.status === "done" || (e.prs.length && e.prs.every((pr) => pr.state === "merged")))) e.reopened = true;
     Object.assign(e, { status: e.status === "review" ? "review" : "in_progress", branch,
       claim: { owner: owner || "dry-run", checkout: ctx.root, acquired: now(), ...(override ? { override: [...warnings] } : {}) }, updated: now() });
     if (!resume) e.next = "write scenarios for the ticket's outcome and see them fail";
+    runHookAll(plugins, "afterNextReserve", { ctx, slug, ticket: t, entry: e, previous, resume, local, api });
   };
   if (checking) {
     // Pure preflight: no lock, observers, claims or Git writes.
@@ -830,19 +966,22 @@ function cmdNext(ctx, slug) {
   }
   const reserved = updateProgress(ctx, slug, reserve);
   for (const message of warnings) console.error(`WARNING (explicit override): ${message}`);
+  if (runHookFirst(plugins, "afterNextCommit", { ctx, slug, ticket: t, reserved, api }) === true) return;
   try {
     if (resume) {
       if (branch && ctx.branch !== branch) {
         enforce(checkoutDirty(), "working tree is not clean");
         if (!flag("--no-fetch")) git(["fetch", "--quiet", "origin", branch], { cwd: ctx.root, soft: true });
-        run("git", ["switch", ...(override ? ["--ignore-other-worktrees"] : []), branch], { cwd: ctx.root });
+        run("git", ["switch", ...(usesWorktrees && override ? ["--ignore-other-worktrees"] : []), branch], { cwd: ctx.root });
       }
       console.log(`resume: already on ${branch || ctx.branch || "the current checkout"}\n` + describe(ctx, slug, t, "") + ticketState(reserved.tickets[t.id]));
     } else if (local) {
       console.log(describe(ctx, slug, t, `on the current branch ${ctx.branch || "(detached HEAD)"}; leave changes uncommitted`));
     } else {
       if (!flag("--no-fetch")) git(["fetch", "--quiet", "origin", ctx.main], { cwd: ctx.root, soft: true });
-      if (here) {
+      if (workspace?.createTicketBranch) {
+        workspace.createTicketBranch({ ctx, slug, ticket: t, branch, owner, api });
+      } else if (here) {
         run("git", ["switch", "-c", branch, `origin/${ctx.main}`], { cwd: ctx.root });
         run("git", ["push", "-u", "origin", branch], { cwd: ctx.root });
         console.log(describe(ctx, slug, t, `on ${branch}`));
@@ -858,11 +997,14 @@ function cmdNext(ctx, slug) {
       const e = ticketOf(prog, t.id);
       assertClaim(e, owner);
       const created = git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: ctx.root, soft: true }) !== null;
-      if (!created || resume) prog.tickets[t.id] = previous;
-      else e.next = `setup interrupted: ${String(error.message).slice(0, 300)}; resume /dt-lane ${t.id}`;
+      if (!created || resume) {
+        prog.tickets[t.id] = previous;
+        for (const [id, claim] of released) ticketOf(prog, id).claim = claim;
+      } else e.next = `setup interrupted: ${String(error.message).slice(0, 300)}; resume /dt-lane ${t.id}`;
     });
     throw error;
   }
+  notifyFeaturesWrite(ctx, slug, `dt: start ${slug} ticket ${t.id}`);
 }
 
 function issueNumber(url) { return +(url.match(/\/(\d+)\s*$/)?.[1] || 0); }
@@ -897,6 +1039,8 @@ function createTicketIssues(ctx, slug, p, prog) {
 }
 
 function afterMerge(ctx, slug, id) {
+  const workspace = getWorkspace(getPlugins(ctx));
+  if (workspace?.afterMerge) return workspace.afterMerge(ctx, slug, id, pluginApi());
   const saved = loadProgress(ctx, slug).tickets[pad(id)];
   const wt = saved?.worktree || path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${id}`);
   if (fs.existsSync(wt) && fs.realpathSync(wt) === fs.realpathSync(ctx.mainRoot)) {
@@ -914,6 +1058,8 @@ function afterMerge(ctx, slug, id) {
 const GATE_STATE = { approve: "approved", change: "changes", pending: "pending" };
 // G0 creates the project and approves its first plan; G2 re-approves a revised plan; G3 closes a ticket.
 function cmdGate(ctx, slug, n, decision) {
+  const plugins = getPlugins(ctx);
+  const api = pluginApi();
   n = +n;
   if (![0, 2, 3].includes(n)) fail("gate number must be 0 (project + plan), 2 (plan) or 3 (ticket); 1 and 4 are retired");
   if (!GATE_STATE[decision]) fail("decision must be approve, change or pending");
@@ -930,6 +1076,7 @@ function cmdGate(ctx, slug, n, decision) {
     const tier = opt("--tier"), type = opt("--type");
     if (!/^T[012]$/.test(tier || "") || !["web", "device", "service", "cli", "mixed"].includes(type || "")) fail("gate 0 needs --tier T0|T1|T2 and --type web|device|service|cli|mixed");
     if (decision !== "approve") return console.log(`G0 ${decision}: ${note || "(no note)"}; revise the plan in the grill`);
+    runHookAll(plugins, "validatePlan", { ctx, slug, tier, type, api });
     requirePlan(tier);
     fs.mkdirSync(p.dir, { recursive: true });
     writeJson(p.feature, { created: now(), ...readJson(p.feature), slug, tier, type });
@@ -941,12 +1088,18 @@ function cmdGate(ctx, slug, n, decision) {
     if (!ticket) fail("gate 3 needs --ticket ID (the ticket being merged)");
     findTicket(loadTickets(ctx, slug), ticket);
   }
-  // GitHub side effects first, outside the lock
+  // GitHub side effects first, outside the lock (plugins may override via onGateApprove)
   let featureIssue = null, ticketIssues = {};
   if (decision === "approve" && n !== 3 && tier !== "T0") {
-    // T1 has no brief to describe the feature, so only its tickets get issues.
-    if (tier === "T2") featureIssue = createFeatureIssue(ctx, slug, p, loadProgress(ctx, slug));
-    ticketIssues = createTicketIssues(ctx, slug, p, { ...loadProgress(ctx, slug), issues: featureIssue ? [featureIssue] : loadProgress(ctx, slug).issues });
+    const hookResult = runHookFirst(plugins, "onGateApprove", { ctx, slug, gate: n, tier, p, prog: loadProgress(ctx, slug), api });
+    if (hookResult?.handled) {
+      featureIssue = hookResult.featureIssue || null;
+      ticketIssues = hookResult.ticketIssues || {};
+    } else {
+      // T1 has no brief to describe the feature, so only its tickets get issues.
+      if (tier === "T2") featureIssue = createFeatureIssue(ctx, slug, p, loadProgress(ctx, slug));
+      ticketIssues = createTicketIssues(ctx, slug, p, { ...loadProgress(ctx, slug), issues: featureIssue ? [featureIssue] : loadProgress(ctx, slug).issues });
+    }
   }
   const prog = updateProgress(ctx, slug, (prog) => {
     if (n === 3) {
@@ -967,6 +1120,7 @@ function cmdGate(ctx, slug, n, decision) {
   const label = `G${n} ${decision}${ticket ? ` ticket ${ticket}` : ""}`;
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
   if (n === 3 && decision === "approve") afterMerge(ctx, slug, ticket);
+  notifyFeaturesWrite(ctx, slug, `dt: ${label} ${slug}`);
   if (decision === "approve") {
     const tickets = loadTickets(ctx, slug), st = deriveStatuses(tickets, prog);
     console.log(`next: ${suggestNext({ slug, feature: readJson(p.feature), prog, tickets, st })}`);
@@ -977,26 +1131,34 @@ function cmdGate(ctx, slug, n, decision) {
 export const ticketPrTitle = (slug, t, tier = "T2") => tier === "T0" ? t.title : `${slug} ${t.id}: ${t.title}`;
 
 function cmdPr(ctx, slug, id) {
+  const plugins = getPlugins(ctx);
+  const api = pluginApi();
   const bodyFile = opt("--body-file");
   let title, body, head = ctx.branch, t = null;
   if (!head) fail("detached HEAD: switch to the branch to open a PR for");
+  let saved = null;
   {
     if (!id) fail("usage: dt.mjs pr <slug> <ID> --body-file FILE");
     const p = mustFeature(ctx, slug);
     t = findTicket(loadTickets(ctx, slug), id);
-    assertClaim(loadProgress(ctx, slug).tickets[t.id], opt("--owner"));
-    const want = loadProgress(ctx, slug).tickets[t.id]?.branch || `ticket/${slug}-${t.id}`;
+    saved = loadProgress(ctx, slug).tickets[t.id];
+    assertClaim(saved, opt("--owner"));
+    const want = saved?.branch || `ticket/${slug}-${t.id}`;
     if (head !== want) fail(`on ${head}, expected ${want}`);
     if (!bodyFile) fail("pr needs --body-file FILE: a short ## Description and ## Testing with unit tests + staging tests");
-    const saved = loadProgress(ctx, slug).tickets[t.id];
-    title = ticketPrTitle(slug, t, readJson(p.feature).tier || "T2");
-    body = fs.readFileSync(bodyFile, "utf8");
+    const tier = readJson(p.feature).tier || "T2";
+    const rawBody = fs.readFileSync(bodyFile, "utf8");
+    const formatted = runHookFirst(plugins, "formatPr", { ctx, slug, ticket: t, saved, body: rawBody, tier, api });
+    title = formatted?.title ?? ticketPrTitle(slug, t, tier);
+    body = formatted?.body ?? rawBody;
     const closes = (saved?.issues || []).filter(isGithubIssue).map((i) => `Closes ${i.ref}`);
     body += closes.length ? `\n\n${closes.join("\n")}\n` : "";
   }
+  const createArgs = collectHookArray(plugins, "prCreateArgs", { ctx, slug, ticket: t, saved, api });
+  const isDraft = createArgs.includes("--draft");
   const record = (url) => {
     if (!t || !url) return;
-    const pr = ghPr(ctx, url) || { ...parsePrRef(url), branch: head, base: ctx.main, state: "open", checked: now() };
+    const pr = ghPr(ctx, url) || { ...parsePrRef(url), branch: head, base: ctx.main, state: isDraft ? "draft" : "open", checked: now() };
     updateProgress(ctx, slug, (prog) => {
       const e = ticketOf(prog, t.id);
       assertClaim(e, opt("--owner"));
@@ -1004,6 +1166,7 @@ function cmdPr(ctx, slug, id) {
       upsert(e.prs, pr, "number");
       Object.assign(e, { status: e.status === "done" ? "done" : "review", next: `/dt-review ${slug} ${t.id}`, updated: now() });
     });
+    notifyFeaturesWrite(ctx, slug, `dt: PR for ${slug} ticket ${t.id}`);
   };
   const existing = sh("gh", ["pr", "view", head, "--json", "url", "--jq", ".url"], { cwd: ctx.root, soft: true });
   const reopening = t && loadProgress(ctx, slug).tickets[t.id]?.reopened;
@@ -1012,9 +1175,9 @@ function cmdPr(ctx, slug, id) {
   run("git", ["push", "-u", "origin", head], { cwd: ctx.root });
   const tmp = path.join(os.tmpdir(), `dt-pr-${head.replace(/[^\w]+/g, "-")}.md`);
   fs.writeFileSync(tmp, body);
-  const url = run("gh", ["pr", "create", "--base", ctx.main, "--head", head, "--title", title, "--body-file", tmp], { cwd: ctx.root });
+  const url = run("gh", ["pr", "create", "--base", ctx.main, "--head", head, "--title", title, "--body-file", tmp, ...createArgs], { cwd: ctx.root });
   record(url);
-  console.log(`PR: ${url || "(dry-run)"}`);
+  console.log(`${isDraft ? "draft PR" : "PR"}: ${url || "(dry-run)"}`);
 }
 
 function cmdComment(ctx) {
@@ -1189,11 +1352,25 @@ const HELP = {
   },
 };
 
-function showHelp(args) {
+function buildHelp(plugins = []) {
+  const merged = Object.fromEntries(Object.entries(HELP).map(([k, v]) => [k, { ...v, commands: v.commands ? [...v.commands] : undefined, options: v.options ? [...v.options] : undefined }]));
+  for (const [name, def] of Object.entries(getPluginCommands(plugins))) {
+    merged[""].commands.push([name, def.summary || def.description || "Plugin command"]);
+    merged[name] = { usage: def.usage || `dt.mjs ${name}`, description: def.description || def.summary || "", options: def.options || [], notes: def.notes };
+  }
+  const progressExtra = collectHookArray(plugins, "progressHelpOptions");
+  if (progressExtra.length) merged.progress.options.push(...progressExtra);
+  const nextExtra = collectHookArray(plugins, "nextHelpOptions");
+  if (nextExtra.length) merged.next.options.push(...nextExtra);
+  return merged;
+}
+
+function showHelp(args, plugins = []) {
+  const helpMap = buildHelp(plugins);
   const [cmd, sub, key] = args.filter((arg) => arg !== "-h" && arg !== "--help");
   let topic = cmd || "";
   if (cmd === "config" && sub === "set") topic += key === "checks" ? " set checks" : " set";
-  const help = Object.hasOwn(HELP, topic) ? HELP[topic] : null;
+  const help = Object.hasOwn(helpMap, topic) ? helpMap[topic] : null;
   if (!help) { console.error(`dt: unknown command ${JSON.stringify(cmd)}. Run dt.mjs -h for help.`); process.exitCode = 2; return; }
   const lines = [`Usage: ${help.usage}`, "", help.description];
   if (help.commands) lines.push("", "Commands:", ...help.commands.map(([name, description]) => `  ${name.padEnd(20)} ${description}`));
@@ -1202,17 +1379,40 @@ function showHelp(args) {
   console.log(lines.join("\n"));
 }
 
+async function loadHelpPlugins() {
+  try {
+    const config = loadConfig();
+    const root = git(["rev-parse", "--show-toplevel"], { cwd: process.cwd(), soft: true });
+    if (root) {
+      const url = git(["remote", "get-url", "origin"], { cwd: root, soft: true }) || root;
+      return await loadPluginsForRepo(repoKeyFromUrl(url), config, DT_DIR);
+    }
+    return await loadPluginsForSpecs(configuredPluginSpecs(config, ""), DT_DIR);
+  } catch { return []; }
+}
+
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const isMain = process.argv[1] && realpath(fileURLToPath(import.meta.url)) === realpath(process.argv[1]);
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   DRY = flag("--dry-run");
-  try {
-    if (!cmd || flag("-h") || flag("--help")) showHelp(process.argv.slice(2));
-    else if (!Object.hasOwn(HELP, cmd) || cmd.includes(" ")) { console.error(`dt: unknown command ${JSON.stringify(cmd)}. Run dt.mjs -h for help.`); process.exitCode = 2; }
+  (async () => {
+    if (!cmd || flag("-h") || flag("--help")) showHelp(process.argv.slice(2), await loadHelpPlugins());
     else if (cmd === "selftest") selftest();
+    else if (cmd.includes(" ")) { console.error(`dt: unknown command ${JSON.stringify(cmd)}. Run dt.mjs -h for help.`); process.exitCode = 2; }
     else {
-      const ctx = resolveRepo();
+      const builtIn = Object.hasOwn(HELP, cmd);
+      if (!builtIn) {
+        const root = git(["rev-parse", "--show-toplevel"], { cwd: process.cwd(), soft: true });
+        if (!root) { console.error(`dt: unknown command ${JSON.stringify(cmd)}. Run dt.mjs -h for help.`); process.exitCode = 2; return; }
+      }
+      const ctx = await resolveRepoAsync();
+      const pluginCmds = getPluginCommands(getPlugins(ctx));
+      if (!builtIn && !Object.hasOwn(pluginCmds, cmd)) {
+        console.error(`dt: unknown command ${JSON.stringify(cmd)}. Run dt.mjs -h for help.`);
+        process.exitCode = 2;
+        return;
+      }
       const slug = rest[0] && !rest[0].startsWith("--") ? rest[0] : "";
       if (cmd === "info") cmdInfo(ctx);
       else if (cmd === "config") cmdConfig(ctx, rest);
@@ -1224,9 +1424,10 @@ if (isMain) {
       else if (cmd === "gate") cmdGate(ctx, slug || fail("usage: dt.mjs gate <slug> <0|2|3> approve|change|pending"), rest[1], rest[2]);
       else if (cmd === "pr") cmdPr(ctx, slug || fail("usage: dt.mjs pr <slug> <ID> --body-file FILE"), rest[1]);
       else if (cmd === "comment") cmdComment(ctx);
+      else await pluginCmds[cmd].run(ctx, rest, pluginApi());
     }
-  } catch (e) {
+  })().catch((e) => {
     if (e instanceof Fail) { console.error(`dt: ${e.message}`); process.exit(1); }
     throw e;
-  }
+  });
 }

@@ -16,7 +16,7 @@ PI="${PI_AGENT_DIR:-$HOME/.pi/agent}"
 PROMPTS="$PI/prompts"
 DT="$PI/dt"
 
-rm -f "$PROMPTS"/dt-*.md "$DT"/dt.mjs "$DT"/AGENTS.md "$DT"/README.md "$PI"/extensions/dt-resume.ts "$PI"/extensions/dt-help.ts
+rm -f "$PROMPTS"/dt-*.md "$DT"/dt.mjs "$DT"/plugins.mjs "$DT"/checkout-sessions.mjs "$DT"/AGENTS.md "$DT"/README.md "$PI"/extensions/dt-resume.ts "$PI"/extensions/dt-help.ts
 rm -rf "$DT"/overlays "$PI"/extensions/dt-autocomplete "$PI"/extensions/dt-session "$PI"/extensions/dt-status "$PI"/extensions/dt-slice-plan "$PI"/extensions/dt-approve
 echo "removed dt-* prompts, dt.mjs, installed docs, overlays and the dev-turbo extensions"
 if [ "${1:-}" = "--purge" ]; then
@@ -29,5 +29,5 @@ if [ "${1:-}" = "--purge" ]; then
     echo "kept $DT"
   fi
 else
-  echo "kept $DT/config.json and $DT/features (use: ./uninstall.sh --purge)"
+  echo "kept $DT/config.json, $DT/features and $DT/plugins (use: ./uninstall.sh --purge)"
 fi

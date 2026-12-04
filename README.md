@@ -240,6 +240,24 @@ Keep PRs short: a few plain change bullets under `## Description`, then `## Test
 - `/dt-status` and `/dt-status all` output only one table, sorted by ascending ticket ID: ticket, state, verification and notes. Closed tickets are hidden by default and included with `all`. Notes contain at most three short bullets, with the saved branch first when present, then blockers and the most useful remaining context. Other notes are shortened to 100 characters; full saved progress remains available with `/dt-status <id>`. Ready tickets show `🟢 ready`, with only the State cell colored light green using the theme’s success color. Saved output has no terminal color codes. An empty result shows only the table headers. Branch names come from saved progress, without GitHub lookups or guessing. `/dt-status <branch>` shows the full ticket and saved progress whose saved branch matches exactly, including closed tickets. It stays within the selected project; missing or ambiguous branch matches report an error. Ticket IDs, `lane` and `all` keep their existing meanings. `/dt-status <id>` shows one full ticket, followed by readable saved progress from `progress.json`, including claims, branch, verification, todos, blockers, PRs, issues and acceptance. Empty fields are omitted. It explicitly reports when no progress is saved for that ticket. It does not call the model, start work, refresh remote facts or write project state. `/dt-status lane` shows the same full ticket and saved progress for the current checkout, resolving the selected project’s saved or standard ticket branch (including legacy quick branches; a T0 project always resolves to ticket 00), then saved claim/worktree paths. Missing or ambiguous lane matches report an error instead of choosing a ticket. It requires a selected project; it never selects a project from a branch or the only feature. Use `/dt-resume` to select or switch projects.
 - `dt.mjs status <slug>` any time for the full board and DAG; `dt.mjs progress <slug> [--ticket ID]` for the raw saved state.
 
+## Plugins
+`dev-turbo` supports zero-dependency ESM plugins configured globally or per repository in `~/.pi/agent/dt/config.json`:
+
+```json
+{
+  "repos": {
+    "org/repo": {
+      "plugins": ["my-plugin"],
+      "checks": "npm test"
+    }
+  }
+}
+```
+
+Every plugin is installed at `~/.pi/agent/dt/plugins/<name>/plugin.mjs` and referenced by `<name>` in `config.json`. A repo's `plugins` list overrides top-level `plugins` / `defaults.plugins` (`"plugins": []` disables global plugins for that repo).
+
+A plugin module exports an object with optional `name`, `workspace` (replaces worktrees and in-repo `docs/features/`), `commands` (adds CLI subcommands and `-h` entries), `hooks` (`validatePlan`, `validateScope`, `formatApprovalExtra`, `onGateApprove`, `progressFlags`, `parseProgressUpdate`, `applyProgressUpdate`, `nextCheckArgs`, `beforeNextReserve`, `branchName`, `afterNextReserve`, `afterNextCommit`, `formatPr`, `prCreateArgs`, `stackPrompt`, `statusLabels`), and `docs` (`agents`, `prompts`, `overlays` injected per repository without modifying shared prompts).
+
 ## Where to iterate first
 - Tune the brief sections and ticket format in `/dt-start` to the repo's real conventions, and set `checks` to the exact affected-targets command.
 - Agents settle uncertain choices in chat and save planning edits directly; optional `/dt-revise` audits coverage without renewing plan approval; do not recreate a G2 pending gate for ordinary revisions.

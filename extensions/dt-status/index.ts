@@ -46,7 +46,7 @@ export default async function (pi: ExtensionAPI) {
 			try {
 				// Importing dt.mjs does not run its CLI. These functions only read local git/config/files.
 				const logic = await load(pathToFileURL(dt).href);
-				const repo = logic.resolveRepo(ctx.cwd);
+				const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd);
 				const project = restoreProject(branch, repo);
 				const scope = scopeProposal(branch, repo);
 				if (scope && !id) {
@@ -64,7 +64,7 @@ export default async function (pi: ExtensionAPI) {
 					const unavailable = screenshots.filter(screenshot => screenshot.error);
 					if (unavailable.length) ctx.ui.notify(unavailable.map(screenshot => `${screenshot.label || "Screenshot"}: ${screenshot.error}`).join("\n"), "warning");
 					const screenshotExport = await exportTicketScreenshots(ticket.id, screenshots);
-					displayTicket(pi, project, ticket, ticketStatus(snapshot, ticket.id), renderTicketProgress(snapshot, ticket.id), screenshots, screenshotExport);
+					displayTicket(pi, project, ticket, ticketStatus(snapshot, ticket.id), renderTicketProgress(snapshot, ticket.id, repo.statusLabels), screenshots, screenshotExport);
 					return;
 				}
 				pi.sendMessage({ customType: MESSAGE, content: renderStatus(project, snapshot, logic, { branch, all }) + specLink(snapshot.p.spec), display: true, details: { slug: project.slug } });

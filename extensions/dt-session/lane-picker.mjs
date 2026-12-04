@@ -8,6 +8,8 @@ const real = (value) => { try { return realpathSync(value); } catch { return res
 // Read-only snapshot. dt.mjs next revalidates and claims atomically after selection.
 export function laneOptions(snapshot, repo, owner, logic) {
   const { tickets, prog, st } = snapshot;
+  const usesWorktrees = repo?.workspace?.usesWorktrees !== false;
+  const allowSwitch = Boolean(repo?.workspace?.allowCheckoutSwitch);
   // A revised plan awaiting approval blocks new starts, not work already in flight.
   const gateReason = prog.gates.G2?.state !== "approved" ? "plan approval required (/dt-approve plan)" : "";
   const legacy = repo.branch?.match(/^ticket\/(.+)-(\d+)$/);
@@ -15,7 +17,7 @@ export function laneOptions(snapshot, repo, owner, logic) {
   return tickets.filter((t) => st[t.id].status !== "done").map((t) => {
     const saved = prog.tickets[t.id] || {};
     let state = "blocked", reason = "", selectable = false;
-    const checkout = saved.claim?.checkout || saved.worktree || "";
+    const checkout = saved.claim?.checkout || (usesWorktrees ? saved.worktree : "") || "";
     if (saved.claim && saved.claim.owner !== owner) {
       state = "locked"; reason = `owner ${saved.claim.owner} · ${checkout}`;
     } else if (checkout && real(checkout) !== real(repo.root)) {
@@ -26,7 +28,7 @@ export function laneOptions(snapshot, repo, owner, logic) {
       state = "review"; reason = `use /dt-review ${t.id}`;
     } else if (saved.blockers?.length || prog.blockers.length) {
       reason = (saved.blockers?.length ? saved.blockers : prog.blockers).join(" · ");
-    } else if (current && current !== t.id && st[current]?.status !== "done") {
+    } else if (!allowSwitch && current && current !== t.id && st[current]?.status !== "done") {
       reason = `this checkout is on ticket ${current}; use another lane`;
     } else if (st[t.id].status === "in_progress") {
       state = "resume"; selectable = true;

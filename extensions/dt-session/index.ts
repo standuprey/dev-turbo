@@ -9,12 +9,12 @@ import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@ear
 import { Box, Markdown, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { createModuleLoader } from "./runtime.ts";
 
-type Repo = { key: string; featuresBase: string };
+type Repo = { key: string; featuresBase: string; plugins?: string[]; pluginDocs?: { agents?: string[]; prompts?: Record<string, string[]>; overlays?: Record<string, string> }; workspace?: { usesWorktrees?: boolean; allowCheckoutSwitch?: boolean } };
 type Project = { slug: string; key: string; base: string; tier: string; type: string; scopeId?: string };
 
 export default async function (pi: ExtensionAPI) {
 	const load = createModuleLoader(import.meta.url);
-	const { ENTRY, TYPES, restoreProject, resolveCommand, validSlug } = await load("./state.mjs");
+	const { ENTRY, TYPES, restoreProject, resolveCommand, validSlug, hasConfiguredPlugins, renderPluginPromptContext } = await load("./state.mjs");
 	const { createProjectFooter } = await load("./footer.mjs");
 	const { parseExecJson } = await load("./exec-json.mjs");
 	const { WORKFLOW, createBranchReader } = await load("./branch.mjs");
@@ -22,7 +22,8 @@ export default async function (pi: ExtensionAPI) {
 	const { createTicketRenderer } = await load("./ticket-screenshots.mjs");
 	const { SCOPE, scopeProposal } = await load("./gates.mjs");
 	const { approvalGuard } = await load("./approval-guard.mjs");
-	const dt = join(process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt"), "dt.mjs");
+	const dtDir = process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt");
+	const dt = join(dtDir, "dt.mjs");
 	let project: Project | null = null;
 	let repo: Repo | null = null;
 	let repoCwd: string | undefined;
@@ -30,6 +31,8 @@ export default async function (pi: ExtensionAPI) {
 	const branchReader = createBranchReader();
 	let cachedBranch: unknown, cachedRepo: Repo | null | undefined, cachedCwd: string | undefined;
 	let draft: any = null, grilling = false, contextContent: string | undefined;
+	let activeCommand = "";
+	let cachedPluginKey = "", cachedPluginContent = "";
 	let footerSession: string | undefined, requestFooterRender: (() => void) | undefined;
 	let status: string | undefined;
 	const laneProjects = new Set<string>();
@@ -132,7 +135,7 @@ export default async function (pi: ExtensionAPI) {
 	};
 	const loadSnapshot = async (ctx: ExtensionContext, selectedProject: Project) => {
 		const logic = await load(pathToFileURL(dt).href);
-		const repo = logic.resolveRepo(ctx.cwd);
+		const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd);
 		if (repo.key !== selectedProject.key || repo.featuresBase !== selectedProject.base) throw new Error("Repository changed. Run /dt-resume before choosing a ticket.");
 		return { logic, repo, snapshot: logic.readFeatureStatus(repo, selectedProject.slug) };
 	};
@@ -141,12 +144,17 @@ export default async function (pi: ExtensionAPI) {
 		// Approval consent is single-use and applies only to the immediate extension kickoff.
 		const kickoff = approvedStart;
 		approvedStart = undefined;
-		if (!/^\/dt-[\w-]+(?:\s|$)/.test(event.text)) return { action: "continue" };
+		const cmdMatch = event.text.match(/^\/(dt-[\w-]+)(?:\s|$)/);
+		if (!cmdMatch) return { action: "continue" };
+		activeCommand = cmdMatch[1];
 		refreshSelection(ctx);
 		if (/^\/dt-start(?:\s|$)/.test(event.text)) {
 			if (project) select(null, ctx);
 			pi.appendEntry(SCOPE, null);
 			pi.appendEntry(WORKFLOW, { cwd: ctx.cwd });
+			if (hasConfiguredPlugins(dtDir) && (!repo || repoCwd !== ctx.cwd)) {
+				try { repo = await readRepo(ctx); repoCwd = ctx.cwd; } catch { /* leave repo unset outside git */ }
+			}
 			refreshSelection(ctx);
 			return { action: "continue" };
 		}
@@ -180,16 +188,18 @@ export default async function (pi: ExtensionAPI) {
 					kickoff.session === session && kickoff.cwd === ctx.cwd && kickoff.project.scopeId === selectedProject.scopeId &&
 					kickoff.project.slug === selectedProject.slug && kickoff.project.key === selectedProject.key && kickoff.project.base === selectedProject.base
 					? kickoff.ticketContent : undefined;
-				const { snapshot, warnings } = await withLaneFeedback(ctx, `Checking ticket ${id}: repository, claims and start warnings…`, async () => {
-					const { snapshot } = await loadSnapshot(ctx, selectedProject);
-					const checked = await pi.exec("node", [dt, "next", selectedProject.slug, "--ticket", id, "--owner", ctx.sessionManager.getSessionId(), "--check-only", "--json", ...(option === "force" ? ["--force"] : []), ...(option === "override" ? ["--override"] : [])], { cwd: ctx.cwd, timeout: 60000 });
+				const { snapshot, warnings, logic, repo: laneRepo } = await withLaneFeedback(ctx, `Checking ticket ${id}: repository, claims and start warnings…`, async () => {
+					const { snapshot, logic, repo: laneRepo } = await loadSnapshot(ctx, selectedProject);
+					const extraCheckArgs = logic.nextCheckArgs ? logic.nextCheckArgs(laneRepo, selectedProject, snapshot, id) : [];
+					const checked = await pi.exec("node", [dt, "next", selectedProject.slug, "--ticket", id, "--owner", ctx.sessionManager.getSessionId(), "--check-only", "--json", ...extraCheckArgs, ...(option === "force" ? ["--force"] : []), ...(option === "override" ? ["--override"] : [])], { cwd: ctx.cwd, timeout: 60000 });
 					const checkedData = parseExecJson(checked, "Cannot inspect ticket start warnings");
 					const warnings = checkedData?.warnings;
 					if (!Array.isArray(warnings) || warnings.some((w: unknown) => typeof w !== "string")) throw new Error("Invalid ticket start warnings.");
-					return { snapshot, warnings };
+					return { snapshot, warnings, logic, repo: laneRepo };
 				});
 				const { chooseDependencyStack, dependencyStackCandidate, remainingStackWarnings, stackConsentMessage } = await load("./dependency-stack.mjs");
-				const stackChoice = await chooseDependencyStack({ ctx, project: selectedProject, snapshot, id });
+				const stackPrompt = (slug: string, candidate: unknown) => logic.getStackPrompt?.(laneRepo, slug, candidate);
+				const stackChoice = await chooseDependencyStack({ ctx, project: selectedProject, snapshot, id, stackPrompt });
 				if (stackChoice.action === "stop") return { action: "handled" };
 				const { confirmTicket } = await load("./ticket-preview.mjs");
 				if (!await confirmTicket({ pi, ctx, project: selectedProject, snapshot, id, force: option === "force", override: option === "override", warnings: stackChoice.action === "stack" ? remainingStackWarnings(warnings, stackChoice.candidate) : warnings, approvedContent, stackContent: stackChoice.action === "stack" ? stackChoice.ticketContent : undefined })) return { action: "handled" };
@@ -199,7 +209,7 @@ export default async function (pi: ExtensionAPI) {
 				if (stackChoice.action === "stack") {
 					const { snapshot: fresh } = await loadSnapshot(ctx, selectedProject);
 					if (JSON.stringify(dependencyStackCandidate(selectedProject, fresh, id)) !== JSON.stringify(stackChoice.candidate)) throw new Error("Review dependency changed during confirmation. Run /dt-lane again to choose its base.");
-					pi.sendMessage(stackConsentMessage(selectedProject.slug, stackChoice.candidate));
+					pi.sendMessage(stackConsentMessage(selectedProject.slug, stackChoice.candidate, stackPrompt));
 				} else if (stackChoice.declined) {
 					pi.sendMessage({ customType: "dt-stack-declined", display: true, details: { slug: selectedProject.slug, ticket: id }, content: `No stack consent was given for this start of ${selectedProject.slug} ticket ${id}. Do not reuse a previous stack choice; accepting start warnings alone does not approve changing the branch or PR base.` });
 				}
@@ -234,6 +244,14 @@ export default async function (pi: ExtensionAPI) {
 			draft ? `Pending plan proposal: ${JSON.stringify(draft)}. User next: /dt-approve plan.` : "At the end of a grill, give a short task summary and ask the user to choose T0/T1/T2. Never infer, recommend or default to a tier. After an explicit choice, write the plan files, call dt_propose_plan with that tier, then ask for /dt-approve plan. Choosing a tier in chat does not approve anything.",
 		].filter(Boolean).join("\n");
 		event.systemPromptOptions.sections.dt_project_context = contextContent;
+		if (repo?.pluginDocs) {
+			const pluginKey = `${repo.key}:${activeCommand}:${JSON.stringify(repo.pluginDocs)}`;
+			if (pluginKey !== cachedPluginKey) {
+				cachedPluginKey = pluginKey;
+				cachedPluginContent = renderPluginPromptContext(repo, activeCommand);
+			}
+			if (cachedPluginContent) event.systemPromptOptions.sections.dt_plugin_context = cachedPluginContent;
+		}
 	});
 
 	pi.on("tool_call", (event) => {
@@ -257,9 +275,15 @@ export default async function (pi: ExtensionAPI) {
 			if (params.tier === "T0" && tickets.length !== 1) throw new Error("A T0 plan is exactly one ticket (00). Choose T1 or T2 for more tickets.");
 			if (params.tier === "T1" && tickets.length > 5) throw new Error("A T1 plan has at most 5 tickets. Choose T2 for more.");
 			if (params.tier === "T2" && !existsSync(join(dir, "spec.md"))) throw new Error(`Write the brief to ${join(dir, "spec.md")} before proposing a T2 plan.`);
+			let extraScope: Record<string, unknown> = {};
+			if (r.plugins?.length) {
+				const logic = await load(pathToFileURL(dt).href);
+				const fullRepo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : r;
+				if (logic.validatePlanProposal) extraScope = logic.validatePlanProposal(fullRepo, params) || {};
+			}
 			repo = r;
 			repoCwd = ctx.cwd;
-			pi.appendEntry(SCOPE, { ...params, key: r.key, base: r.featuresBase, proposalId: randomUUID() });
+			pi.appendEntry(SCOPE, { ...params, ...extraScope, key: r.key, base: r.featuresBase, proposalId: randomUUID() });
 			refreshSelection(ctx);
 			return { content: [{ type: "text", text: "Plan proposal saved. End the card with: /dt-approve plan. Discussion is not approval." }], details: undefined };
 		},
