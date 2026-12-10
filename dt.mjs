@@ -7,7 +7,7 @@
 //   dt.mjs resume [<slug>] [--json] [--prompt] [--no-gh]    list features, or a short brief of one (refreshes PRs/issues)
 //   dt.mjs progress <slug> [--ticket ID] [updates]          show or update progress.json (current state only)
 //   dt.mjs status <slug> [--no-gh]                          kanban + DAG + unsafe pairs
-//   dt.mjs next <slug> --owner ID [--ticket ID] [--force] [--dry-run]            pick a ready ticket; T1/T2 get the current checkout when free, else a worktree; T0 stays on the current branch
+//   dt.mjs next <slug> --owner ID [--ticket ID] [--force] [--dry-run]            pick a ready ticket; T1/T2 get the current checkout when free (on <main> or a merged branch), else a worktree; T0 stays on the current branch
 //   dt.mjs gate <slug> <0|2|3> approve|change|pending [--note "..."] [--ticket ID] [--tier T2 --type service] [--dry-run]
 //   dt.mjs pr <slug> <ID> --body-file FILE [--dry-run]
 //   dt.mjs comment --body-file FILE [--branch B] [--dry-run]
@@ -872,6 +872,14 @@ function assertClaim(saved, owner) {
   if (saved?.claim && saved.claim.owner !== owner) fail(`ticket claimed by ${saved.claim.owner} in ${saved.claim.checkout}; use /dt-lane <id> force there only after checking the previous agent is gone`);
 }
 
+// A checkout parked on a branch whose ticket is already closed is free to reuse: closure only
+// records done after the ticket's PRs merged, and squash merges leave the branch tip out of
+// <main>'s history, so git ancestry cannot be trusted here. A branch without a closed ticket
+// for this feature (work in progress, stale leftovers) keeps the worktree fallback.
+function closedTicketBranch(current, d) {
+  return Boolean(current && d.st[current]?.status === "done");
+}
+
 function cmdNext(ctx, slug) {
   mustFeature(ctx, slug);
   const plugins = getPlugins(ctx);
@@ -969,8 +977,12 @@ function cmdNext(ctx, slug) {
     if (usesWorktrees) {
       // A free main checkout (on the main branch, clean, unclaimed, no other active session)
       // hosts the ticket in place: branch it here instead of spawning a disposable worktree.
+      // A checkout parked on a closed ticket branch of this feature counts as free too: the
+      // branch is merged (closure only records done after its PRs merged), the checkout is on a
+      // stale branch, and the new ticket branches off origin/<main> without touching it.
+      const mergedAway = ctx.branch !== ctx.main && closedTicketBranch(current, d);
       const inPlace = !local && !resume && !ctx.isWorktree && !switching && !occupied.length && !checkout
-        && ctx.branch === ctx.main && !checkoutDirty() && scanPeers()?.length === 0;
+        && (ctx.branch === ctx.main || mergedAway) && !checkoutDirty() && scanPeers()?.length === 0;
       here = local || inPlace || ((override || checking) && (ctx.isWorktree || switching || Boolean(checkout) || occupied.length));
       where = here ? ctx.root : e.worktree || (resume ? ctx.root : path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${t.id}`));
       if (!resume && !local && (!here || (!override && !checking))) {

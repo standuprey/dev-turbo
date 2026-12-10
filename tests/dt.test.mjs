@@ -213,6 +213,48 @@ test("a T1 ticket runs in the free main checkout like T2, without a spec", () =>
   assert.match(pr.stdout, /--title "fix-copy 00: Fix button copy"/);
 });
 
+test("a main checkout parked on a merged ticket branch starts the next ticket in place", () => {
+  const dir = fs.mkdtempSync(path.join(sandbox, "merged-"));
+  const remote = path.join(dir, "remote.git"), repo = path.join(dir, "repo"), state = path.join(dir, "state");
+  const env = { ...process.env, DT_DIR: state, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (...args) => { const r = spawnSync("git", args, { cwd: fs.existsSync(repo) ? repo : dir, env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git("init", "--bare", "--initial-branch=main", remote);
+  git("clone", remote, repo);
+  git("commit", "--allow-empty", "-m", "init");
+  git("push", "origin", "main");
+  fs.mkdirSync(state);
+  const dt = (...args) => spawnSync(process.execPath, [script, ...args, "--no-fetch"], { cwd: repo, env, encoding: "utf8" });
+  const ok = (...args) => { const r = dt(...args); assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`); return r.stdout; };
+  const feature = path.join(repo, "docs", "features", "merged-feature");
+  fs.mkdirSync(path.join(feature, "tickets"), { recursive: true });
+  fs.writeFileSync(path.join(feature, "tickets", "00-core.md"), '---\nid: "00"\ntitle: Core\ntouches: [daemon]\n---\nbody\n');
+  fs.writeFileSync(path.join(feature, "tickets", "01-cli.md"), '---\nid: "01"\ntitle: CLI\nblocked_by: ["00"]\ntouches: [cli]\n---\nbody\n');
+  fs.writeFileSync(path.join(feature, "feature.json"), JSON.stringify({ slug: "merged-feature", tier: "T1", type: "cli" }));
+  fs.writeFileSync(path.join(feature, "progress.json"), JSON.stringify({ gates: { G0: { state: "approved" }, G2: { state: "approved" } } }));
+  git("add", "docs");
+  git("commit", "-m", "plan");
+  git("push", "origin", "main");
+  assert.match(ok("next", "merged-feature", "--ticket", "00", "--owner", "a"), /current checkout/);
+  assert.equal(git("branch", "--show-current"), "ticket/merged-feature-00");
+  // Ticket 00 is closed and its branch merged into main; the main checkout stays parked on it.
+  ok("progress", "merged-feature", "--ticket", "00", "--owner", "a", "--release-claim", "--status", "done");
+  fs.writeFileSync(path.join(repo, "impl.txt"), "done");
+  git("add", "impl.txt");
+  git("commit", "-m", "implement 00");
+  git("push", "origin", "ticket/merged-feature-00");
+  git("switch", "main");
+  git("merge", "--no-ff", "ticket/merged-feature-00", "-m", "Merge pull request #1");
+  git("push", "origin", "main");
+  git("switch", "ticket/merged-feature-00");
+  const next = ok("next", "merged-feature", "--ticket", "01", "--owner", "b");
+  assert.match(next, /current checkout/);
+  assert.match(next, /no worktree created/);
+  assert.equal(git("branch", "--show-current"), "ticket/merged-feature-01");
+  assert.equal(fs.existsSync(path.join(dir, "repo.lane-01")), false);
+  const saved = JSON.parse(fs.readFileSync(path.join(feature, "progress.json"), "utf8")).tickets["01"];
+  assert.deepEqual([saved.branch, saved.status, saved.worktree], ["ticket/merged-feature-01", "in_progress", fs.realpathSync(repo)]);
+});
+
 test("a T0 ticket stays on the current branch and leaves uncommitted work alone", () => {
   const dir = fs.mkdtempSync(path.join(sandbox, "local-"));
   const remote = path.join(dir, "remote.git"), repo = path.join(dir, "repo"), state = path.join(dir, "state");
