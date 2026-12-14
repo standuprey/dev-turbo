@@ -160,14 +160,17 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 				lock = await acquireLock(initial.repo, project.slug);
 				const fresh = await view(ctx);
 				// A PR opened outside `dt.mjs pr` (or whose record was never saved) stays
-				// invisible to the saved-PR check. Fall back: any active ticket with a
-				// saved branch is looked up on GitHub, and matching PRs are recorded so
-				// the merge check can still close the ticket.
+				// invisible to the saved-PR check. Fall back: any active ticket without
+				// saved PRs is looked up on GitHub under its branch — the saved branch,
+				// or the conventional `ticket/<slug>-<id>` head when the record lost
+				// that too — and matching PRs are recorded so the merge check can still
+				// close the ticket.
 				for (const t of fresh.snapshot.tickets as { id: string }[]) {
 					const saved = fresh.snapshot.prog.tickets[t.id];
-					if (!saved || saved.status === "done" || saved.reopened || !saved.branch || saved.prs?.length) continue;
+					if (!saved || saved.status === "done" || saved.reopened || saved.prs?.length) continue;
 					try {
-						const listed = await exec("gh", ["pr", "list", "--repo", fresh.repo.key, "--head", saved.branch, "--state", "all", "--json", "number"], ctx);
+						const head = saved.branch || `ticket/${project.slug}-${t.id}`;
+						const listed = await exec("gh", ["pr", "list", "--repo", fresh.repo.key, "--head", head, "--state", "all", "--json", "number"], ctx);
 						const numbers: string[] = [];
 						for (const pr of JSON.parse(listed || "[]") as { number?: number }[]) {
 							if (pr.number && /^[1-9]\d*$/.test(String(pr.number))) numbers.push(String(pr.number));

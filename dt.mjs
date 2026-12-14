@@ -1116,6 +1116,16 @@ function afterMerge(ctx, slug, id) {
 }
 
 const GATE_STATE = { approve: "approved", change: "changes", pending: "pending" };
+
+// A gate 3 pending/change on a ticket with no saved PR cannot be closed through
+// the merge check's recorded-PR path; only branch discovery can still find it.
+// Returns an empty string when the ticket has a recorded PR.
+export function unsavedPrWarning(slug, ticket, saved) {
+  if (saved?.prs?.length) return "";
+  const branch = saved?.branch || `ticket/${slug}-${ticket}`;
+  return `note: ticket ${ticket} has no saved PR (expected head ${branch}); /dt-check-merged can only close it by discovering ${branch} on GitHub`;
+}
+
 // G0 creates the project and approves its first plan; G2 re-approves a revised plan; G3 closes a ticket.
 function cmdGate(ctx, slug, n, decision) {
   const plugins = getPlugins(ctx);
@@ -1177,6 +1187,10 @@ function cmdGate(ctx, slug, n, decision) {
     // approvals clear the feature's next step: the brief then derives it from the state
     prog.next = decision === "approve" ? "" : decision === "pending" ? (n === 3 ? `Gate 3: waiting for my decision${note ? ` (${note})` : ""}` : "/dt-approve plan") : `${n === 3 ? "Gate 3" : "Plan"} changes requested: ${note || "(no note)"}`;
   });
+  if (n === 3 && decision !== "approve") {
+    const warn = unsavedPrWarning(slug, ticket, ticketOf(prog, ticket));
+    if (warn) console.warn(warn);
+  }
   const label = `G${n} ${decision}${ticket ? ` ticket ${ticket}` : ""}`;
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
   if (n === 3 && decision === "approve") afterMerge(ctx, slug, ticket);

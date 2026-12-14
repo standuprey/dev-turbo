@@ -107,6 +107,13 @@ test("CLI merged suggestions use internal closure", () => {
 	assert.equal(logic.suggestNext({ slug: project.slug, feature: project, ...v.snapshot }), "/dt-check-merged");
 });
 
+test("gate 3 on a ticket without a saved PR warns that closure must use branch discovery", () => {
+	assert.match(logic.unsavedPrWarning("demo", "00", { status: "review" }), /no saved PR/);
+	assert.match(logic.unsavedPrWarning("demo", "00", { status: "todo" }), /ticket\/demo-00/);
+	assert.match(logic.unsavedPrWarning("demo", "00", { status: "review", branch: "ticket/review-00" }), /ticket\/review-00/);
+	assert.equal(logic.unsavedPrWarning("demo", "00", { status: "review", prs: [{ number: 1 }] }), "", "a recorded PR keeps the warning away");
+});
+
 test("T0/T1 projects use the same plan, lane and closure routing", () => {
 	const quick = { ...view(), project: { ...project, tier: "T1" } };
 	assert.deepEqual(nextCommands(quick, logic), ["/dt-lane"]);

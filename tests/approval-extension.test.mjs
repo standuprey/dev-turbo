@@ -187,6 +187,16 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	prChecks.length = 0; await check.handler("", ctx);
 	assert.equal(prChecks.length, 0, "done tickets are not re-discovered");
 	assert.match(messages.at(-1).content, /No open tickets have saved PRs/);
+	// A record wiped of both PR and branch facts (e.g. a reverted progress.json) is
+	// still closed: discovery falls back to the conventional ticket/<slug>-<id> head.
+	await writeFile(join(folder, "tickets/03-wiped.md"), '---\nid: "03"\ntitle: Wiped record\n---\n');
+	listedPrs.set("ticket/demo-03", [{ number: 999 }]);
+	p = await read(); p.tickets["03"] = { status: "review" }; await save(p);
+	ticketPr = "MERGED"; prChecks.length = 0;
+	await check.handler("", ctx);
+	assert.ok(prChecks.includes("999"), "convention-head discovery must be checked: " + JSON.stringify(prChecks));
+	assert.equal((await read()).tickets["03"].status, "done");
+	assert.match(messages.at(-1).content, /\| 03 \| Wiped record \| #999 merged \| \*\*closed\*\* \|/);
 	// Force closure targets an explicit ticket from any checkout and never checks PRs.
 	const beforeClose = await readFile(file, "utf8");
 	p = await read(); p.tickets["00"] = { status: "in_progress", claim: { owner: "other-session", checkout: "/other-checkout" }, prs: [{ number: 123, state: "open" }] }; await save(p);
