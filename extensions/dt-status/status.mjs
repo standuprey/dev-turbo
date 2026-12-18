@@ -81,7 +81,7 @@ export function renderStatus(project, snapshot, logic, context = {}) {
 	const lines = ["| ID | Ticket | State | Saved verification | Notes |", "|---|---|---|---|---|"];
 	if (context.scope) {
 		const scope = context.scope;
-		lines.push(`| — | ${cell(scope.slug)} | Plan awaiting approval | | ${bullets([short(scope.note), "/dt-approve plan"])} |`);
+		lines.push(`| — | ${cell(scope.slug)} | Plan awaiting approval | | ${bullets([short(scope.note), "/dt-approve-plan"])} |`);
 		return lines.join("\n");
 	}
 	const { tickets, prog, st } = snapshot;

@@ -11,7 +11,7 @@ export function laneOptions(snapshot, repo, owner, logic) {
   const usesWorktrees = repo?.workspace?.usesWorktrees !== false;
   const allowSwitch = Boolean(repo?.workspace?.allowCheckoutSwitch);
   // A revised plan awaiting approval blocks new starts, not work already in flight.
-  const gateReason = prog.gates.G2?.state !== "approved" ? "plan approval required (/dt-approve plan)" : "";
+  const gateReason = prog.gates.G2?.state !== "approved" ? "plan approval required (/dt-approve-plan)" : "";
   const legacy = repo.branch?.match(/^ticket\/(.+)-(\d+)$/);
   const current = Object.entries(prog.tickets).find(([, t]) => t.branch && t.branch === repo.branch)?.[0] || legacy?.[2]?.padStart(2, "0");
   return tickets.filter((t) => st[t.id].status !== "done").map((t) => {

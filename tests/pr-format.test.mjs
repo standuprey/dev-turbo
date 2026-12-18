@@ -16,5 +16,4 @@ test("lane instructions keep published PRs and the user's descriptions", () => {
   const prompt = readFileSync(new URL("../prompts/dt-lane.md", import.meta.url), "utf8");
   assert.match(prompt, /Preserve any description the user has edited/);
   assert.match(prompt, /Do not edit or recreate existing published PRs/);
-  assert.match(prompt, /ready for review \(`Closes #issue` when there is one\)/);
 });

@@ -12,7 +12,7 @@ import { createModuleLoader } from "../dt-session/runtime.ts";
 export default async function (pi: ExtensionAPI) {
 	const load = createModuleLoader(import.meta.url);
 	const { ENTRY, restoreProject } = await load("../dt-session/state.mjs");
-	const { SCOPE, NAMES, closable, scopeProposal, approvalPlan, approvalCompletions, nextCommands, nextCommandText } = await load("../dt-session/gates.mjs");
+	const { SCOPE, NAMES, closable, scopeProposal, approvalPlan } = await load("../dt-session/gates.mjs");
 	const dt = join(process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt"), "dt.mjs");
 	let currentCtx: ExtensionContext | undefined;
 	let busy = false;
@@ -29,8 +29,11 @@ export default async function (pi: ExtensionAPI) {
 		if (withRevision) {
 			// A pending plan's files are hashed too, so edits during confirmation are caught.
 			const planDir = scope ? join(repo.featuresBase, scope.slug) : null;
-			const planFiles = planDir ? [join(planDir, "spec.md"), ...(existsSync(join(planDir, "tickets")) ? (await readdir(join(planDir, "tickets"))).filter((f) => f.endsWith(".md")).sort().map((f) => join(planDir, "tickets", f)) : [])] : [];
-			const files = scope ? planFiles : snapshot ? [snapshot.p.feature, snapshot.p.progress, snapshot.p.spec, ...snapshot.tickets.map((t: { file: string }) => t.file)] : [];
+			const planFiles = planDir ? [join(repo.mainRoot || repo.root, "docs", "direction.md"), join(repo.mainRoot || repo.root, "docs", "history.md"), ...(existsSync(join(planDir, "tickets")) ? (await readdir(join(planDir, "tickets"))).filter((f) => f.endsWith(".md")).sort().map((f) => join(planDir, "tickets", f)) : [])] : [];
+			// T2 plans hash the in-repo roadmap; a legacy spec.md is still covered.
+			const files = scope ? planFiles : snapshot ? [snapshot.p.feature, snapshot.p.progress,
+				...([snapshot.p.direction, snapshot.p.history, snapshot.p.spec] as string[]).filter((f) => existsSync(f)),
+				...snapshot.tickets.map((t: { file: string }) => t.file)] : [];
 			const contents = await Promise.all(files.map(async (file: string) => { try { return await readFile(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return "missing"; throw e; } }));
 			if (scope?.tier === "T0") quickTicketContent = contents[files.findIndex((file: string) => file.includes(`${join(planDir!, "tickets")}/`))];
 			revision = createHash("sha256").update(JSON.stringify({ scope, project, contents })).digest("hex");
@@ -57,14 +60,11 @@ export default async function (pi: ExtensionAPI) {
 	const releaseLock = async (lock: string | undefined, ctx: ExtensionContext) => {
 		if (lock) { try { await rmdir(lock); } catch { ctx.ui.notify(`Approval lock could not be removed: ${lock}`, "warning"); } }
 	};
-	pi.registerCommand("dt-approve", {
-		description: "Approve a plan; also start ticket 00 for a new T0 project",
-		getArgumentCompletions: async (prefix) => {
-			if (!currentCtx) return null;
-			try { return approvalCompletions(await view(currentCtx), prefix); } catch { return null; }
-		},
+	pi.registerCommand("dt-approve-plan", {
+		description: "Approve the pending plan; also start ticket 00 for a new T0 project",
 		handler: async (args, ctx) => {
 			currentCtx = ctx;
+			if (args.trim()) { ctx.ui.notify("Usage: /dt-approve-plan", "warning"); return; }
 			if (busy || !ctx.isIdle()) { ctx.ui.notify("Finish the current task before approving a gate.", "warning"); return; }
 			busy = true;
 			let applied = false;
@@ -72,9 +72,8 @@ export default async function (pi: ExtensionAPI) {
 			try {
 				if (!ctx.hasUI) throw new Error("A dialog-capable UI is required for human gate approval.");
 				const initial = await view(ctx, true);
-				const [name, ...rest] = args.trim().split(/\s+/);
 				const session = ctx.sessionManager.getSessionId();
-				const plan = approvalPlan(initial, name, rest);
+				const plan = approvalPlan(initial, "plan", []);
 				const title = NAMES[plan.name].label;
 				const startQuick = plan.id === 0 && plan.tier === "T0";
 				const startNote = startQuick ? "\nApproval also starts ticket 00 on the current branch of the current checkout, without committing. Start warnings require a separate decision." : "";
@@ -85,7 +84,7 @@ export default async function (pi: ExtensionAPI) {
 				if (currentCtx?.sessionManager.getSessionId() !== session) throw new Error("Session changed while confirming. No approval was applied.");
 				lock = await acquireLock(initial.repo, plan.slug);
 				const fresh = await view(ctx, true);
-				const checked = approvalPlan(fresh, name, rest);
+				const checked = approvalPlan(fresh, "plan", []);
 				if (JSON.stringify(checked) !== JSON.stringify(plan)) throw new Error("The pending gate changed while confirming. Review it and approve again.");
 				const options = ["--note", plan.note];
 				if (plan.id === 0) options.push("--tier", plan.tier, "--type", plan.type);
@@ -98,7 +97,7 @@ export default async function (pi: ExtensionAPI) {
 					pi.events.emit("dt:project:select", { project, repo: fresh.repo, ctx });
 				}
 				const updated = await view(ctx);
-				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: plan.name }, content: `## Approved: ${title}\n\nProject: ${plan.slug}\n\n${startQuick ? "Starting ticket 00 after checking repository, claims and start warnings. If blocked, approval is retained; retry with /dt-lane 00." : `## Next commands\n${nextCommandText(nextCommands(updated, updated.logic))}`}` });
+				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: plan.name }, content: `## Approved: ${title}\n\nProject: ${plan.slug}${startQuick ? "\n\nStarting ticket 00 after checking repository, claims and start warnings. If blocked, approval is retained; retry with /dt-lane 00." : ""}` });
 				if (startQuick) {
 					const request = { project: updated.project, ctx, ticketContent: initial.quickTicketContent, accepted: false };
 					pi.events.emit("dt:lane:approved", request);
@@ -181,7 +180,7 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 				const afterDiscover = await view(ctx);
 				const candidates = closable(afterDiscover.snapshot);
 				if (!candidates.length) {
-					pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\n${afterDiscover.snapshot.tickets.some((t: { id: string }) => afterDiscover.snapshot.prog.tickets[t.id]?.reopened) ? "Reopened tickets need a fresh PR before merge-based closure; previously merged PRs are retained, not reused as new acceptance." : "No open tickets have saved PRs."}\n\n## Next commands\n${nextCommandText(nextCommands(afterDiscover, afterDiscover.logic))}` });
+					pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\n${afterDiscover.snapshot.tickets.some((t: { id: string }) => afterDiscover.snapshot.prog.tickets[t.id]?.reopened) ? "Reopened tickets need a fresh PR before merge-based closure; previously merged PRs are retained, not reused as new acceptance." : "No open tickets have saved PRs."}` });
 					return;
 				}
 				const rows: string[] = [];
@@ -217,8 +216,7 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 					}
 					rows.push(`| ${t.id} | ${t.title.replace(/\|/g, "\\|")} | ${states.join(", ").replace(/\|/g, "\\|")} | ${result} |`);
 				}
-				const updated = await view(ctx);
-				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\nProject: ${project.slug}\n\n| Ticket | Title | PRs | Result |\n|---|---|---|---|\n${rows.join("\n")}\n\nClosing records that every PR merged; it is not proof that staging or production checks passed.\n\n## Next commands\n${nextCommandText(nextCommands(updated, updated.logic))}` });
+				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\nProject: ${project.slug}\n\n| Ticket | Title | PRs | Result |\n|---|---|---|---|\n${rows.join("\n")}\n\nClosing records that every PR merged; it is not proof that staging or production checks passed.` });
 			} catch (e) { ctx.ui.notify(`dt-check-merged: ${e instanceof Error ? e.message : String(e)}`, "error"); }
 			finally {
 				await releaseLock(lock, ctx);

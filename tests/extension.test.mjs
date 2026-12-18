@@ -65,7 +65,7 @@ test("Pi runtime: confirmation, persistence, defaults, resume and safe failures"
 				if (localResumeFailure && args.includes("--no-gh")) return { code: 1, stderr: "Local state unreadable" };
 				if (resumeFailure && args[2] !== "--json" && !args.includes("--no-gh")) return { code: 1, stderr: "Refresh failed" };
 				if (args[2] === "--json") return { code: 0, stdout: JSON.stringify([{ slug: "catalog", label: "catalog" }]) };
-				return { code: 0, stdout: JSON.stringify({ slug: "catalog", brief: "Next: /dt-lane catalog next", next: "/dt-lane catalog next", suggested: "/dt-lane catalog next", instructions: "Continue" }) };
+				return { code: 0, stdout: JSON.stringify({ slug: "catalog", brief: "Next: /dt-lane catalog next", next: "/dt-lane catalog next", instructions: "Continue" }) };
 			}
 			throw new Error("Unexpected exec");
 		},
@@ -143,7 +143,7 @@ test("Pi runtime: confirmation, persistence, defaults, resume and safe failures"
 	ctx.ui.setEditorText = () => { throw new Error("Resume must not change the editor"); };
 	await commands.get("dt-resume").handler("catalog", ctx);
 	assert.deepEqual(selections, []);
-	assert.ok(messages.at(-1).content.includes("## Next commands\nUnavailable: could not read the local workflow state."));
+	assert.doesNotMatch(messages.at(-1).content, /## Next commands|Suggested from state/);
 	await commands.get("dt-resume").handler("", ctx);
 	assert.deepEqual(selections, ["Resume which feature?"]);
 	assert.equal(selected().slug, "catalog");
@@ -286,13 +286,13 @@ test("Pi runtime: /dt-status reads the selected folder without a prompt or event
 		await command.handler(args, ctx);
 		const [table, link] = messages.at(-1).content.split("\n\n");
 		assert.ok(table.split("\n").every(line => line.startsWith("|") && line.endsWith("|")));
-		assert.equal(link, `[Spec](<${pathToFileURL(spec).href}>)`);
+		assert.equal(link, `[Plan](<${pathToFileURL(spec).href}>)`);
 		assert.match(link, /features%20%23%20draft/);
 	}
 	await command.handler("00", ctx);
-	assert.doesNotMatch(messages.at(-1).content, /\[Spec\]\(</);
+	assert.doesNotMatch(messages.at(-1).content, /\[Plan\]\(</);
 	await rm(spec);
 	await command.handler("", ctx);
-	assert.doesNotMatch(messages.at(-1).content, /\[Spec\]\(</);
+	assert.doesNotMatch(messages.at(-1).content, /\[Plan\]\(</);
 	assert.equal(await readFile(join(base, "demo", "progress.json"), "utf8"), progress);
 });

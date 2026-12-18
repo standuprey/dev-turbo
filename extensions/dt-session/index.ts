@@ -9,7 +9,7 @@ import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@ear
 import { Box, Markdown, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { createModuleLoader } from "./runtime.ts";
 
-type Repo = { key: string; featuresBase: string; plugins?: string[]; pluginDocs?: { agents?: string[]; prompts?: Record<string, string[]>; overlays?: Record<string, string> }; workspace?: { usesWorktrees?: boolean; allowCheckoutSwitch?: boolean } };
+type Repo = { key: string; featuresBase: string; root?: string; mainRoot?: string; plugins?: string[]; pluginDocs?: { agents?: string[]; prompts?: Record<string, string[]>; overlays?: Record<string, string> }; workspace?: { usesWorktrees?: boolean; allowCheckoutSwitch?: boolean } };
 type Project = { slug: string; key: string; base: string; tier: string; type: string; scopeId?: string };
 
 export default async function (pi: ExtensionAPI) {
@@ -240,8 +240,8 @@ export default async function (pi: ExtensionAPI) {
 		contextContent ??= [
 			project ? `Selected dev-turbo project: ${project.slug} (${project.tier}, ${project.type}), repo ${project.key}, feature base ${project.base}.` : "No project selected. Use /dt-start or /dt-resume.",
 			`Lane claim owner for this session: ${ctx.sessionManager.getSessionId()}. Pass --owner ${ctx.sessionManager.getSessionId()} to dt.mjs next, ticket progress updates and pr. Never use another session's owner. Acquire the claim with next before touching ticket code. A refused start requires user consent to override the warnings; never invent --override. On a work handover save --release-claim with the final progress update. Force is only allowed for explicit /dt-lane <id> force. --override is allowed only after the user explicitly requests /dt-lane <id> override or accepts the displayed start-warning confirmation. It overrides ticket-start policy checks, never malformed data or the progress lock, and does not stop previous agents or discard files.`,
-			"Only user commands approve new plans: /dt-approve plan; /dt-check-merged closes tickets whose PRs the user merged. Revisions to an approved feature do not require renewed plan approval: ask about unsettled decisions in chat, then edit and keep the original approval intact. Agents may update spec.md and editable ticket files directly during normal work; /dt-revise is an optional spec/ticket coverage audit, not an editing prerequisite. Preserve done/merged tickets and coordinate changes to another active ticket; progress.json is written only through dt.mjs. Do not create a new G2 pending gate for revisions or silently clear a legacy pending gate. Discussion does not approve an initial plan or close a ticket. Do not run dt.mjs gate approve yourself or inject /dt-approve as a user message. Slash commands omit the selected slug; dt.mjs CLI still needs it.",
-			draft ? `Pending plan proposal: ${JSON.stringify(draft)}. User next: /dt-approve plan.` : "At the end of a grill, give a short task summary and ask the user to choose T0/T1/T2. Never infer, recommend or default to a tier. After an explicit choice, write the plan files, call dt_propose_plan with that tier, then ask for /dt-approve plan. Choosing a tier in chat does not approve anything.",
+			"Only user commands approve new plans: /dt-approve-plan; /dt-check-merged closes tickets whose PRs the user merged. Revisions to an approved feature do not require renewed plan approval: ask about unsettled decisions in chat, then edit and keep the original approval intact. Agents may update the plan and editable ticket files directly during normal work; /dt-revise is an optional plan/ticket coverage audit, not an editing prerequisite. Preserve done/merged tickets and coordinate changes to another active ticket; progress.json is written only through dt.mjs. Do not create a new G2 pending gate for revisions or silently clear a legacy pending gate. Discussion does not approve an initial plan or close a ticket. Do not run dt.mjs gate approve yourself or inject /dt-approve-plan as a user message. Slash commands omit the selected slug; dt.mjs CLI still needs it.",
+			draft ? `Pending plan proposal: ${JSON.stringify(draft)}. User next: /dt-approve-plan.` : "At the end of a grill, give a short task summary and ask the user to choose T0/T1/T2. Never infer, recommend or default to a tier. After an explicit choice, write the plan files, call dt_propose_plan with that tier, then ask for /dt-approve-plan. Choosing a tier in chat does not approve anything.",
 		].filter(Boolean).join("\n");
 		event.systemPromptOptions.sections.dt_project_context = contextContent;
 		if (repo?.pluginDocs) {
@@ -259,7 +259,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		name: "dt_propose_plan", label: "Propose plan", exposure: "model-only",
-		description: "Save or revise the grill's plan proposal after the user explicitly chose T0/T1/T2 and the plan files are written (tickets/, plus spec.md for T2). Never infer or recommend the tier. This does not approve anything or select a project. The user must run /dt-approve plan.",
+		description: "Save or revise the grill's plan proposal after the user explicitly chose T0/T1/T2 and the plan files are written (tickets/, plus docs/direction.md and docs/history.md for T2). Never infer or recommend the tier. This does not approve anything or select a project. The user must run /dt-approve-plan.",
 		parameters: Type.Object({
 			slug: Type.String({ pattern: "^[a-z0-9]+(-[a-z0-9]+)*$" }),
 			tier: Type.Union([Type.Literal("T0"), Type.Literal("T1"), Type.Literal("T2")]),
@@ -274,7 +274,12 @@ export default async function (pi: ExtensionAPI) {
 			if (!tickets.length) throw new Error(`Write the ticket files to ${join(dir, "tickets")} before proposing the plan.`);
 			if (params.tier === "T0" && tickets.length !== 1) throw new Error("A T0 plan is exactly one ticket (00). Choose T1 or T2 for more tickets.");
 			if (params.tier === "T1" && tickets.length > 5) throw new Error("A T1 plan has at most 5 tickets. Choose T2 for more.");
-			if (params.tier === "T2" && !existsSync(join(dir, "spec.md"))) throw new Error(`Write the brief to ${join(dir, "spec.md")} before proposing a T2 plan.`);
+			// T2 roadmaps live in the repo's docs/ (main checkout); a legacy spec.md is still accepted.
+			if (params.tier === "T2") {
+				const direction = join(r.mainRoot || r.root || "", "docs", "direction.md");
+				if (!existsSync(direction) && !existsSync(join(dir, "spec.md")))
+					throw new Error(`Write the epic roadmap to ${direction} before proposing a T2 plan.`);
+			}
 			let extraScope: Record<string, unknown> = {};
 			if (r.plugins?.length) {
 				const logic = await load(pathToFileURL(dt).href);
@@ -285,7 +290,7 @@ export default async function (pi: ExtensionAPI) {
 			repoCwd = ctx.cwd;
 			pi.appendEntry(SCOPE, { ...params, ...extraScope, key: r.key, base: r.featuresBase, proposalId: randomUUID() });
 			refreshSelection(ctx);
-			return { content: [{ type: "text", text: "Plan proposal saved. End the card with: /dt-approve plan. Discussion is not approval." }], details: undefined };
+			return { content: [{ type: "text", text: "Plan proposal saved. End the card with: /dt-approve-plan. Discussion is not approval." }], details: undefined };
 		},
 	});
 }

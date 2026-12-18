@@ -121,7 +121,6 @@ export default {
     validatePlan({ tier, api }) {
       if (tier === "T2" && api.flag("--block-plan")) api.fail("blocked by sample plugin");
     },
-    onGateApprove() { return { handled: true }; },
     branchName({ slug, ticket }) { return "sample_" + slug + "_" + ticket.id; },
     formatPr({ ticket, body }) { return { title: "SAMPLE-" + ticket.id + ": " + ticket.title, body: body + "\\nSample footer\\n" }; },
     prCreateArgs() { return ["--draft"]; },
@@ -164,7 +163,7 @@ export default {
   assert.match(genericContext, /Use sample conventions/);
   assert.doesNotMatch(genericContext, /Run sample check/);
 
-  // Plan + gate (GitHub issues suppressed by plugin) + progress custom flag + next custom branch + draft PR
+  // Plan + gate + progress custom flag + next custom branch + draft PR
   const featDir = path.join(infoJson.featuresBase, "f");
   fs.mkdirSync(path.join(featDir, "tickets"), { recursive: true });
   fs.writeFileSync(path.join(featDir, "spec.md"), "# Spec\n");
@@ -206,5 +205,5 @@ test("vanilla repos without plugins keep default worktree behavior and zero plug
   assert.equal(infoJson.plugins, undefined);
   assert.equal(infoJson.pluginDocs, undefined);
   assert.equal(infoJson.workspace, undefined);
-  assert.equal(infoJson.featuresBase, path.join(fs.realpathSync(f.repo), "docs", "features"));
+  assert.equal(infoJson.featuresBase, path.join(f.state, "features", "org", "vanilla"));
 });

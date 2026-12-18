@@ -19,10 +19,10 @@ test("only four workflow prompts remain; removed prompts are cleaned up on insta
   for (const doc of [readme, workflow, start, revise, lane, review]) assert.doesNotMatch(doc, /\/dt-(?:spec|slice|amend|drift|quick|show)(?![\w-])(?![^\n]*print their replacement)/);
 });
 
-test("workflow prompts and docs describe worktrees and GitHub issues, without Jira or lane clones", () => {
+test("workflow prompts and docs describe worktrees and PRs, without Jira or lane clones", () => {
   const agents = read("../AGENTS.md"), service = read("../overlays/service.md");
   for (const doc of [readme, workflow, start, revise, lane, review, agents, service]) {
-    assert.doesNotMatch(doc.replace(/^.*Atoms version.*$/m, ""), /\bJira\b|\bepic\b|\bmodality\b|\bmonorepo\b|claim-only|lane clone/i);
+    assert.doesNotMatch(doc.replace(/^.*Atoms version.*$/m, ""), /\bJira\b|\bmodality\b|\bmonorepo\b|claim-only|lane clone/i);
   }
   assert.match(lane, /open pi in <path>/);
   assert.match(workflow, /worktrees `\.\.\/<repo>\.lane-<id>`/);
@@ -50,7 +50,7 @@ test("the grill waits for the user's tier choice after a short summary", () => {
   assert.match(tierBullets[0], /T0:.*one ticket.*without required scenario titles or a separate brief/);
   assert.match(tierBullets[0], /current checkout.*leave the code uncommitted.*no push or PR required/);
   assert.match(tierBullets[1], /T1:.*1-5 outcome-level tickets without a brief.*2-5 scenario titles.*own PR/);
-  assert.match(tierBullets[2], /T2:.*spec\.md.*several outcome-level tickets.*skeleton.*own worktree.*parallel.*close each ticket after merge/);
+  assert.match(tierBullets[2], /T2:.*epic roadmap.*docs\/direction\.md.*1-5, T1-sized, no brief.*T1-style.*docs\/history\.md.*next epic is started/);
   assert.doesNotMatch(tierExplanation, /^\|/m);
   assert.match(start, /explain the workflow differences, not which tier you think fits the task/);
   assert.match(start, /never infer, recommend or default to T0\/T1\/T2/);
@@ -83,52 +83,46 @@ test("the grill writes a short brief and outcome-level tickets, not a design doc
   assert.ok(plan, "dt-start must write the plan");
   assert.match(plan, /reflects this session only/);
   assert.match(plan, /do not invent contracts, schemas or per-file changes/);
-  assert.match(plan, /[Oo]ne to two pages/);
+  assert.match(plan, /A T2 project is a sequence of T1-sized epics/);
   assert.match(plan, /T0: exactly one ticket, `00`. T1: 1-5 tickets/);
   assert.match(plan, /Prefer fewer, larger tickets/);
   assert.match(plan, /under ~700 lines of change/);
   assert.match(plan, /No Gherkin, change tables or exhaustive file lists/);
-  assert.match(plan, /00 is the walking skeleton/);
-  assert.match(plan, /Interfaces are reviewed in its PR, not on paper/);
+  assert.match(plan, /Every epic follows the T1 rules: 1-5 outcome-level tickets/);
+  assert.match(plan, /no module map, no spec and no walking skeleton/);
   assert.doesNotMatch(plan, /Change \| Purpose|Critique|Score each module/);
   assert.match(start, /Call `dt_propose_plan` with the slug, my chosen tier/);
-  assert.match(start, /\*\*Next command: `\/dt-approve plan`\*\*/);
+  assert.match(start, /\*\*Next command: `\/dt-approve-plan`\*\*/);
   assert.match(start, /Never run `dt\.mjs gate` yourself/);
 });
 
-test("the spec keeps the module map while tickets own execution details", () => {
-  const spec = start.split("### T2 brief: `spec.md`")[1].split("### Tickets:")[0];
-  assert.match(spec, /The spec answers \*\*what and why\*\* and keeps the shared module map/);
-  assert.match(spec, /\*\*Module map\*\*/);
-  assert.match(spec, /Module\/touches key \| Code or artifact paths \| Responsibility \(one sentence\) \| Depends on \| New or existing/);
-  assert.match(spec, /Every `touches` key/);
-  assert.match(spec, /exact name used in ticket frontmatter/);
-  assert.match(spec, /including aliases and non-code resources/);
-  assert.match(spec, /Do not include slices, ticket lists or IDs, ticket\/lane ownership, ticket dependency tables, implementation steps or landing order/);
-  assert.match(spec, /Keep interface declarations and command\/schema details out of the module map/);
-  assert.doesNotMatch(spec, /^```/m);
+test("the T2 roadmap holds decisions while tickets own execution details", () => {
+  const epics = start.split("### T2 epics: `docs/direction.md` + `docs/history.md`")[1].split("### Tickets:")[0];
+  assert.match(epics, /A T2 project is a sequence of T1-sized epics/);
+  assert.match(epics, /## <n>\. <title>/);
+  assert.match(epics, /decision trace of what shipped \(outcome, key changes, operational facts\), not a changelog/);
+  assert.match(epics, /no module map, no spec and no walking skeleton/);
+  assert.match(epics, /closes automatically as soon as its last ticket passes gate 3/);
+  assert.match(epics, /only one T2 project per repository/);
+  assert.doesNotMatch(epics, /^```/m);
   assert.match(start, /Tickets answer \*\*how\*\*/);
-  assert.match(start, /the Module map's public interfaces as real compiling code/);
-  assert.match(start, /Do not duplicate the map in tickets/);
-  assert.match(start, /T2: the module map/);
-  assert.match(start, /only when the user requested one/);
+  assert.match(start, /T2: the epic list from `docs\/direction\.md`/);
+  assert.match(start, /`touches` keys name owning modules or code paths directly/);
 });
 
-test("revisions preserve and backfill the spec module map without reopening completed tickets", () => {
+test("revisions keep roadmap decisions in docs and execution details in tickets", () => {
   assert.match(revise, /read only the ticket bodies needed/);
-  assert.match(revise, /Keep the shared module map in `spec.md`/);
-  assert.match(revise, /Implementation-only revisions that do not affect the module map leave it untouched/);
-  assert.match(revise, /module names, paths, responsibilities or module dependencies change/);
-  assert.match(revise, /Backfill a missing or incomplete module map/);
-  assert.match(revise, /without editing done or merged tickets/);
+  assert.match(revise, /`docs\/direction\.md` says what and why; tickets say how/);
+  assert.match(revise, /never edit `docs\/history\.md` entries/);
   assert.match(revise, /Edit the affected tickets without rewriting unrelated ones/);
-  assert.match(lane, /Resolve `touches` keys through the spec's Module map/);
-  assert.match(lane, /Build ticket 00's interfaces from that map and the ticket's Scope/);
-  assert.match(review, /against the spec's module map, the ticket's Scope and `touches`/);
+  assert.match(lane, /`touches` keys name the owning modules directly/);
+  assert.match(lane, /read the current epic's section in `docs\/direction\.md`/);
+  assert.match(review, /against the ticket's Scope and `touches`, the roadmap it belongs to/);
   for (const doc of [readme, workflow]) {
-    assert.match(doc, /spec says what and why/);
-    assert.match(doc, /shared module map lives in `spec.md`/);
-    assert.match(doc, /[Ii]mplementation-only (?:changes|revisions) that do not affect the module map leave the spec untouched/);
+    assert.match(doc, /sequence of T1-sized epics/);
+    assert.match(doc, /docs\/direction\.md/);
+    assert.match(doc, /docs\/history\.md/);
+    assert.match(doc, /closed-epic decision trace/);
   }
 });
 
@@ -216,15 +210,15 @@ test("UI lanes read planning screenshots and compare results without asserting p
 
 test("revise confirms unsettled decisions in chat without renewing plan approval", () => {
   assert.match(revise, /\$\{@:2\}/);
-  assert.match(revise, /\*\*No description:\*\* audit coverage between the spec and tickets in both directions/);
-  assert.match(revise, /Map each spec goal, constraint and acceptance criterion to tickets/);
-  assert.match(revise, /Map each ticket outcome back to the spec/);
+  assert.match(revise, /\*\*No description:\*\* audit coverage between the plan and tickets in both directions/);
+  assert.match(revise, /map each `docs\/direction\.md` epic outcome, decision and constraint to tickets/);
+  assert.match(revise, /map each ticket outcome back to the plan/);
   assert.match(revise, /Use the code only when needed to resolve a factual ambiguity/);
-  assert.match(revise, /Do not silently weaken the spec to match code/);
+  assert.match(revise, /Do not silently weaken the plan to match code/);
   assert.match(revise, /\*\*done or merged\*\* tickets: never change/);
   assert.match(revise, /No Gherkin or change tables/);
   assert.match(revise, /Confirm decisions in chat/);
-  assert.match(revise, /Do not ask for a separate `\/dt-approve plan` after revising an approved feature/);
+  assert.match(revise, /Do not ask for a separate `\/dt-approve-plan` after revising an approved feature/);
   assert.match(revise, /Do not record a new G2 pending gate/);
   assert.match(revise, /Do not silently clear an existing pending gate/);
   assert.match(revise, /a clear requested change does not need another confirmation/);
@@ -269,7 +263,7 @@ test("lanes confirm requirements before work and reuse only current, settled con
   assert.match(interview, /before scenarios, implementation or spike experiments/);
   assert.match(interview, /Ticket-start confirmation selects the ticket; it does not replace this interview/);
   assert.match(interview, /"override" does not skip it/);
-  assert.match(interview, /Skip the interview only when it was already completed, the confirmed requirements still match the current ticket and spec, and there are no unresolved questions/);
+  assert.match(interview, /Skip the interview only when it was already completed, the confirmed requirements still match the current ticket and plan, and there are no unresolved questions/);
   assert.match(interview, /A resume or existing code alone is not proof of confirmation/);
   assert.match(interview, /Outcome, Scope, Out of scope and Done when/);
   assert.match(interview, /neither the code nor the plan answers, in small numbered batches/);
@@ -295,15 +289,15 @@ test("lanes write their own scenarios and may change interfaces nobody else uses
 });
 
 test("agents maintain planning files without requiring the revise command", () => {
-  assert.match(lane, /Update `spec.md` and editable ticket files directly during normal work/);
+  assert.match(lane, /Update the in-repo roadmap \(T2: `docs\/direction\.md`; a legacy `spec.md` never gets new content\) and editable ticket files directly during normal work/);
   assert.match(lane, /Do not require a `\/dt-revise` invocation/);
   assert.doesNotMatch(lane, /Never edit other tickets, the brief/);
   assert.match(lane, /Never hand-edit progress.json/);
   assert.match(lane, /Keep done and merged tickets unchanged/);
   assert.match(review, /update editable planning files directly/);
   const session = read("../extensions/dt-session/index.ts");
-  assert.match(session, /Agents may update spec.md and editable ticket files directly/);
-  assert.match(session, /dt-revise is an optional spec\/ticket coverage audit/);
+  assert.match(session, /Agents may update the plan and editable ticket files directly/);
+  assert.match(session, /dt-revise is an optional plan\/ticket coverage audit/);
   for (const doc of [readme, workflow]) {
     assert.match(doc, /No `\/dt-revise` invocation is required/);
     assert.match(doc, /coverage.*both directions/);
@@ -341,7 +335,7 @@ test("necessary test and fixture maintenance does not require scope revision", (
 
 test("help shows one table for every tier, the T2 loop and plan revision", () => {
   assert.ok(flow, "README must have a Flow section");
-  const loop = flow.split("### T2 implementation loop")[1]?.split("### Changing the plan")[0];
+  const loop = flow.split("### T2 epic loop")[1]?.split("### Changing the plan")[0];
   assert.ok(loop, "the loop must be inside the Flow section displayed by dt-help");
   for (const command of ["/dt-lane", "/dt-review <id>", "/dt-check-merged"]) assert.ok(loop.includes(command), `missing ${command}`);
   assert.match(loop, /closes every ticket whose PRs are all merged/);
@@ -356,7 +350,7 @@ test("help shows one table for every tier, the T2 loop and plan revision", () =>
   assert.match(flow, /checks every saved PR of each open ticket live on GitHub/);
   const table = flow.split("### Commands")[1]?.split("###")[0];
   assert.ok(table, "README must list every command in one table");
-  for (const command of ["/dt-start", "/dt-approve plan", "/dt-lane", "/dt-review", "/dt-check-merged", "/dt-revise", "/dt-status", "/dt-resume", "/dt-help"]) assert.ok(table.includes(`| \`${command}`), `missing ${command}`);
+  for (const command of ["/dt-start", "/dt-approve-plan", "/dt-lane", "/dt-review", "/dt-check-merged", "/dt-revise", "/dt-status", "/dt-resume", "/dt-help"]) assert.ok(table.includes(`| \`${command}`), `missing ${command}`);
   assert.doesNotMatch(flow, /dt-show/);
   assert.doesNotMatch(flow, /\/dt-approve <id>|\/dt-approve ticket/);
 });

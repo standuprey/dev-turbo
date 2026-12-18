@@ -6,7 +6,7 @@ Review the change for "$1" (target: ${2:-the current branch}).
 
 **Merged-ticket guard:** for a ticket, check its saved state first. Already done: say so and stop. Every saved PR merged: do not review or fix; hand over to `/dt-check-merged`.
 
-Read the code, not the author's explanations. Run `node ~/.pi/agent/dt/dt.mjs info`. Branch: a ticket ID means its saved branch (a single-ticket feature without a target: ticket 00); otherwise the given or current branch. `git fetch origin`, review `git diff origin/<main>...origin/<branch>` and read files with `git show <branch>:<path>`. Read `spec.md` (T2), the ticket, its saved state (`node ~/.pi/agent/dt/dt.mjs progress $1 --ticket <id>`) and the PR description.
+Read the code, not the author's explanations. Run `node ~/.pi/agent/dt/dt.mjs info`. Branch: a ticket ID means its saved branch (a single-ticket feature without a target: ticket 00); otherwise the given or current branch. `git fetch origin`, review `git diff origin/<main>...origin/<branch>` and read files with `git show <branch>:<path>`. Read the roadmap (`docs/direction.md` for T2; a legacy spec.md stays the fallback), the ticket, its saved state (`node ~/.pi/agent/dt/dt.mjs progress $1 --ticket <id>`) and the PR description.
 
 ## Purpose
 Any ticket line limit counts net growth: `added lines - removed lines`, summed across all files in the full ticket diff against the merge base with its PR base branch. Never use `added lines + removed lines`, an absolute value or per-commit churn; replacements cancel and negative counts stay negative.
@@ -17,7 +17,7 @@ For a spike (ticket with an Investigation section), review the findings against 
 
 **Axis 1 - Standards**: repo conventions, naming, error handling, tests asserting behavior at the boundary rather than mirroring the implementation. Flag references to the dev-turbo plan, spec, tickets, slices or gates in shipped code, comments, test names, docs, commits or PR text; do not assume readers know the workflow.
 **Axis 2 - Ticket adherence**: does the diff deliver the ticket's Outcome and Done when, within Scope and Out of scope? Missing or extra behavior, scenarios passing for the wrong reason, unmentioned interface changes. Test, fixture and test-only build updates outside `touches` are supporting work, not scope violations; do not require `/dt-revise` for them.
-**Axis 3 - Architecture** (most important), against the spec's module map, the ticket's Scope and `touches`, and merged interfaces:
+**Axis 3 - Architecture** (most important), against the ticket's Scope and `touches`, the roadmap it belongs to, and merged interfaces:
 - Responsibility: did a module take on a second job?
 - Depth: did an interface widen or leak internals?
 - Dependencies: new edge, wrong direction, cycle, reach into internals?

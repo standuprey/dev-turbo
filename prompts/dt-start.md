@@ -39,32 +39,29 @@ When nothing is open, summarize the task in at most 3 short sentences: outcome, 
 
 - **T0:** Write one ticket, without required scenario titles or a separate brief. Approving the plan starts the work on the current branch in the current checkout; leave the code uncommitted, with no new branch, and no push or PR required.
 - **T1:** Write 1-5 outcome-level tickets without a brief, each with 2-5 scenario titles describing the behavior to check. Implement each ticket in its own worktree, or directly in the current checkout when that is free; in parallel when dependencies allow; each ticket gets its own PR and closes after merge.
-- **T2:** Write a short brief (`spec.md`) and several outcome-level tickets, starting with a working skeleton in ticket 00. Implement each ticket in its own worktree, or directly in the current checkout when that is free; in parallel when dependencies allow; approve the plan once, then close each ticket after merge.
+- **T2:** Write an epic roadmap (`docs/direction.md` in the repo) and the current epic's tickets (1-5, T1-sized, no brief). Approve the plan once; each epic is implemented T1-style — its tickets run in parallel, each with its own worktree and PR, closed after merge — then moves to `docs/history.md` and the next epic is started.
 
 Ask: **Which tier do you want: T0, T1 or T2?** STOP and wait for my explicit choice. A chat "yes" is not a tier choice. If I already explicitly chose a tier for this scope, use that choice. After my choice, propose a short lowercase kebab-case slug.
 
 ## Write the plan
 
-Write into `<features dir>/<slug>/`. Write only the plan files: `spec.md` (T2) and `tickets/NN-*.md`. Do **not** create `feature.json` or `progress.json` — the `/dt-approve plan` step generates both in the same folder; a pre-existing `feature.json` makes the extension treat the project as already existing and blocks approval (`/dt-resume` selects existing projects, it does not approve a pending plan). The plan reflects this session only: settled decisions, not new design; do not invent contracts, schemas or per-file changes. Ask any unsettled decision that writing raises. Plan files stand on their own: never mention the grill, its questions or this chat; state each decision with its reason.
+Write into `<features dir>/<slug>/`, and for T2 additionally into `docs/` in the repository. Write only the plan files: `docs/direction.md` (+ `docs/history.md` when epics already closed) for T2 and `tickets/NN-*.md` for every tier. Do **not** create `feature.json` or `progress.json` — the `/dt-approve-plan` step generates both in the same folder; a pre-existing `feature.json` makes the extension treat the project as already existing and blocks approval (`/dt-resume` selects existing projects, it does not approve a pending plan). The plan reflects this session only: settled decisions, not new design; do not invent contracts, schemas or per-file changes. Ask any unsettled decision that writing raises. Plan files stand on their own: never mention the grill, its questions or this chat; state each decision with its reason.
 
 Testing: plan a small essential regression suite, not 100% test coverage or a coverage percentage target. Name only critical changed paths, fixed bugs and concrete high-risk failures; preserve required repository checks.
 
-### T2 brief: `spec.md`
+### T2 epics: `docs/direction.md` + `docs/history.md`
 
-One to two pages. The spec answers **what and why** and keeps the shared module map. Sections:
-1. **Outcome** - the problem and what changes for users.
-2. **Goals / non-goals** - specific.
-3. **Decisions** - settled behavior and constraints, one line each with its reason.
-4. **Module map** - table `Module/touches key | Code or artifact paths | Responsibility (one sentence) | Depends on | New or existing`. Every `touches` key must resolve to an entry by the exact name used in ticket frontmatter, including aliases and non-code resources. Keep interface declarations and command/schema details out of the module map; they belong in skeleton code. Add a module diagram only when the user requested one.
-5. **Scale and risks** - the scale conclusion, failure behavior, constraints on irreversible changes.
-6. **Verification** - observable acceptance criteria and what needs a human; for UI, link `references/ui/manifest.md`.
-7. **Follow-ups** - or "none".
+A T2 project is a sequence of T1-sized epics. The roadmap lives in the repository, so planning edits are committed like any code.
 
-Do not include slices, ticket lists or IDs, ticket/lane ownership, ticket dependency tables, implementation steps or landing order.
+- `docs/direction.md` lists future epics in build order, one `## <n>. <title>` section each; the current epic is its first entry. Every section states the epic's outcome, the decisions with their reasons and what stays the same; keep planned-shape bullets only for settled decisions, never phrases like "verify later".
+- `docs/history.md` records closed epics in build order, one `## <n>. <title> (closed <date>)` section each: the decision trace of what shipped (outcome, key changes, operational facts), not a changelog.
+- The current epic's tickets live in `tickets/` next to `progress.json` (the external feature folder shared by every checkout). Its `touches` keys name owning modules or code paths directly; there is no module map, no spec and no walking skeleton.
+- The current epic closes automatically as soon as its last ticket passes gate 3: dev-turbo appends a generated `docs/history.md` section, prunes the built entry from `docs/direction.md`, archives the epic under `epics/` and records the next step. It also checks whether the repo README mentions what shipped. Afterwards: verify the generated history entry (fix factual errors; never rewrite earlier entries), commit `docs/direction.md` and `docs/history.md`, update the README when it is flagged, then write the next epic's tickets in the same format. Project complete when `docs/direction.md` has no entries left.
+- A T2 project is one roadmap: only one T2 project per repository.
 
 ### Tickets: `tickets/NN-short-name.md`
 
-T0: exactly one ticket, `00`. T1: 1-5 tickets, starting at `00`. T2: usually 3-8 tickets. Prefer fewer, larger tickets over many small ones.
+T0: exactly one ticket, `00`. T1: 1-5 tickets, starting at `00`. T2: 1-5 tickets per epic, starting at `00`. Prefer fewer, larger tickets over many small ones.
 
 Tickets answer **how**: breakdown, dependencies, approach, risk checks and landing order. In T2, their `touches` keys refer to the spec's Module map; do not redefine modules. T1 has no spec: `touches` name the owning modules or code paths directly. Leave code-level details to the lane.
 
@@ -146,11 +143,13 @@ When the approach needs investigation (feasibility, competing approaches, extern
 - T0 stays one ticket; if a separate spike is needed, ask whether to start a T1 or T2 project, and never change the tier yourself. T1 spikes follow the same rules without a skeleton dependency.
 
 ### T1 rules
-T1 tickets follow the T2 slice, size and shared-change rules below, without a brief or walking skeleton: ticket 00 is the first slice, and `blocked_by` lists only real dependencies.
+T1 tickets follow the slice, size and shared-change rules below, without a brief or walking skeleton: ticket 00 is the first slice, and `blocked_by` lists only real dependencies.
 
 ### T2 rules
-- **00 is the walking skeleton** (HITL): the Module map's public interfaces as real compiling code, fakes for anything slow or external, and one trivial path through every layer. Interfaces are reviewed in its PR, not on paper. Do not duplicate the map in tickets. Every later ticket has `00` in `blocked_by`, except prerequisite spikes.
-- Later tickets are vertical slices with a demoable outcome, never a layer or "phase N of M": roughly one module boundary, one agent context and under ~700 lines of change, measured as net growth.
+- Every epic follows the T1 rules: 1-5 outcome-level tickets, ticket 00 the first slice, `blocked_by` lists only real dependencies; no brief, no walking skeleton.
+- One epic at a time: the first unbuilt entry of `docs/direction.md`. Parallel work is across that epic's tickets, not across epics.
+- Tickets of the current epic live in the external feature folder and are scheduled exactly like T1 tickets.
+- Tickets are vertical slices with a demoable outcome, never a layer or "phase N of M": roughly one module boundary, one agent context and under ~700 lines of change, measured as net growth.
 - Any ticket line limit counts net growth: `added lines - removed lines`, summed across all files in the full ticket diff against the merge base with its PR base branch. Never use `added lines + removed lines`, an absolute value or per-commit churn; replacements cancel and negative counts stay negative.
 - Anything shared (migration, dependency bump, flag wiring) is its own ticket that lands first. Encode shared modules in `touches` and real conflicts in `unsafe_with`.
 - If scale matters, the ticket that creates the risk names its check under Done when.
@@ -161,9 +160,9 @@ Verify every UI ticket covers its states with captures or explicit waivers and e
 
 Call `dt_propose_plan` with the slug, my chosen tier, the type (`web | device | service | cli | mixed`) and a one-line note. Then post a compact plan card:
 1. Task summary, tier, type and slug.
-2. T2: the module map.
+2. T2: the epic list from `docs/direction.md`: `n | title | outcome` (the current epic first).
 3. Tickets: `id | title | blocked_by | touches`, plus each outcome in one line.
 4. Up to 3 decisions you are least sure about.
-5. **Next command: `/dt-approve plan`**
+5. **Next command: `/dt-approve-plan`**
 
-If I ask for changes before approval, edit the files and call `dt_propose_plan` again. If I change the scope itself, summarize it again and ask me to choose the tier again; a rename keeps the tier but moves the files to the new slug folder. Never run `dt.mjs gate` yourself. For T2, remind me to commit and push the ticket files to the main branch before the first `/dt-lane`.
+If I ask for changes before approval, edit the files and call `dt_propose_plan` again. If I change the scope itself, summarize it again and ask me to choose the tier again; a rename keeps the tier but moves the files to the new slug folder. Never run `dt.mjs gate` yourself. The plan folder is already shared outside the repository: no commit or push is needed there before the first `/dt-lane`. For T2, also commit `docs/direction.md` (and `docs/history.md` when present) before proposing.

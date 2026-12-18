@@ -1,5 +1,5 @@
-const APPROVAL = "Approvals are user commands. Ask the user to run /dt-approve <gate>; do not record approval from discussion. Nothing in this shell call was persisted.";
-const UNSUPPORTED = "Cannot safely inspect this dt.mjs shell call. Use literal node dt.mjs arguments in simple commands (no expansions, shell wrappers, grouping or redirections). Nothing in this shell call was persisted; approvals require user /dt-approve.";
+const APPROVAL = "Approvals are user commands. Ask the user to run /dt-approve-plan; do not record approval from discussion. Nothing in this shell call was persisted.";
+const UNSUPPORTED = "Cannot safely inspect this dt.mjs shell call. Use literal node dt.mjs arguments in simple commands (no expansions, shell wrappers, grouping or redirections). Nothing in this shell call was persisted; approvals require user /dt-approve-plan.";
 
 // Deliberately a static shell subset, not a shell interpreter. Keep argument
 // boundaries through quoting/escaping and inspect every command in a list.

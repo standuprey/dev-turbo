@@ -4,21 +4,28 @@
 //   dt.mjs -h | <command> -h                            show help (also --help)
 //   dt.mjs info [--json]                                   repo key, main branch, features dir, checks
 //   dt.mjs config set checks "<cmd>"                        remember the checks command for this repo
-//   dt.mjs resume [<slug>] [--json] [--prompt] [--no-gh]    list features, or a short brief of one (refreshes PRs/issues)
+//   dt.mjs resume [<slug>] [--json] [--prompt] [--no-gh]    list features, or a short brief of one (refreshes PRs)
 //   dt.mjs progress <slug> [--ticket ID] [updates]          show or update progress.json (current state only)
+//   dt.mjs migrate-features [<slug> ...]                     move retired in-repo docs/features into the shared features folder
 //   dt.mjs status <slug> [--no-gh]                          kanban + DAG + unsafe pairs
 //   dt.mjs next <slug> --owner ID [--ticket ID] [--force] [--dry-run]            pick a ready ticket; T1/T2 get the current checkout when free (on <main> or a merged branch), else a worktree; T0 stays on the current branch
 //   dt.mjs gate <slug> <0|2|3> approve|change|pending [--note "..."] [--ticket ID] [--tier T2 --type service] [--dry-run]
+//   dt.mjs epic <slug> [--json]                            show the current epic and the roadmap (T2)
+//   dt.mjs epic <slug> close --epic "<n> <title>"          archive the closed epic; report the next one (T2)
 //   dt.mjs pr <slug> <ID> --body-file FILE [--dry-run]
 //   dt.mjs comment --body-file FILE [--branch B] [--dry-run]
 //   dt.mjs selftest
 //
 // The feature folder is the only memory between sessions:
 //   feature.json   identity: tier, type
-//   spec.md        T2 brief: intended behavior, goals and constraints, kept current
-//   tickets/       outcome, scope and dependencies (frontmatter); T1/T2 tickets are mirrored as GitHub issues
+//   tickets/       the current epic's outcome, scope and dependencies (frontmatter)
 //   progress.json  current state only, written by this script: gates, next step, blockers, and per ticket
 //                  status, todo, verification, PRs and issues. Old states live in git history, not in the file.
+//   epics/         archived closed epics (tickets + progress snapshot)
+// Features live outside the repository at <features dir>/<slug>/ (dt.mjs info shows it), shared by every checkout and lane.
+// T2 projects keep their roadmap in the repository: docs/direction.md lists future epics in build order and
+// docs/history.md records closed epics (decision trace, not a changelog). The current epic is the first entry
+// of docs/direction.md; its tickets and progress live in the external feature folder above.
 //
 // env: DT_DIR (default ~/.pi/agent/dt)
 
@@ -117,8 +124,8 @@ export function resolveRepo(cwd = process.cwd(), config = loadConfig(), plugins 
     const mainRoot = isWorktree ? path.dirname(common) : root;
     ctx = {
       ...base, mainRoot, isWorktree,
-      // Always the main checkout's copy, so every ticket worktree shares one progress.json.
-      featuresBase: path.join(mainRoot, "docs", "features"),
+      // Outside the repository, so every checkout and ticket worktree shares one features folder.
+      featuresBase: path.join(DT_DIR, "features", key),
     };
   }
   if (plugins.length) {
@@ -198,12 +205,27 @@ export function getStackPrompt(ctx, slug, candidate) {
 const P = (ctx, slug) => {
   if (!/^[\w][\w.-]*$/.test(slug || "") || slug.includes("..")) fail(`invalid feature slug ${JSON.stringify(slug)}`);
   const dir = path.join(ctx.featuresBase, slug);
+  // T2 roadmaps live in the repository's docs/ (the main checkout), so planning edits are committed like any code.
+  const docs = ctx.mainRoot || ctx.root
+    ? path.join(ctx.mainRoot || ctx.root, "docs")
+    : path.join(dir, ".nodocs"); // partial test contexts without a repository resolve to a path that never exists
   return { dir, spec: path.join(dir, "spec.md"), tickets: path.join(dir, "tickets"), feature: path.join(dir, "feature.json"),
-    progress: path.join(dir, "progress.json") };
+    progress: path.join(dir, "progress.json"), direction: path.join(docs, "direction.md"), history: path.join(docs, "history.md") };
 };
+
+// Reads the first unbuilt epic from the in-repo roadmap, carma-style `## <n>. <title>` sections in
+// build order. The current epic is the first entry; nothing else is tracked per epic.
+function epicInfo(p) {
+  if (!fs.existsSync(p.direction)) return null;
+  let text;
+  try { text = fs.readFileSync(p.direction, "utf8"); } catch { return null; }
+  const entries = [...text.matchAll(/^##\s+(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: +m[1], title: m[2].trim() }));
+  const current = entries[0];
+  return current ? { n: current.n, title: current.title, remaining: entries.length } : { remaining: 0 };
+}
 function mustFeature(ctx, slug) {
   const p = P(ctx, slug);
-  if (!fs.existsSync(p.feature)) fail(`no feature ${slug} in ${ctx.featuresBase} (run /dt-start, then /dt-approve plan)`);
+  if (!fs.existsSync(p.feature)) fail(`no feature ${slug} in ${ctx.featuresBase} (run /dt-start, then /dt-approve-plan)`);
   return p;
 }
 function readJson(f, def = {}) {
@@ -356,7 +378,28 @@ function cmdMigrateProgress(ctx, slug) {
   notifyFeaturesWrite(ctx, slug, `dt: migrate-progress ${slug}`);
 }
 
-// ---------- refs: PRs and issues ----------
+// One-time move of the retired in-repo docs/features into the shared features folder. Only
+// real feature folders move (feature.json present); every other file stays where it is.
+function cmdMigrateFeatures(ctx, slugs) {
+  const oldBase = path.join(ctx.root, "docs", "features");
+  const wanted = slugs?.length ? [...new Set(slugs)] : null;
+  if (wanted) for (const s of wanted) if (!/^[\w][\w.-]*$/.test(s) || s.includes("..")) fail(`invalid feature slug ${JSON.stringify(s)}`);
+  if (!fs.existsSync(oldBase)) return console.log(`no in-repo features to migrate: ${oldBase}`);
+  const found = fs.readdirSync(oldBase).sort().filter((s) => fs.existsSync(path.join(oldBase, s, "feature.json")));
+  const picks = wanted ? wanted.map((s) => { if (!found.includes(s)) fail(`no feature ${s} in ${oldBase}`); return s; }) : found;
+  if (!picks.length) return console.log(`nothing in ${oldBase} looks like a feature folder`);
+  fs.mkdirSync(ctx.featuresBase, { recursive: true });
+  for (const s of picks) {
+    const from = path.join(oldBase, s), to = path.join(ctx.featuresBase, s);
+    if (fs.existsSync(to)) { console.log(`already in ${ctx.featuresBase}: ${s}`); continue; }
+    if (DRY) { console.log(`(dry-run) would move ${from} -> ${to}`); continue; }
+    fs.renameSync(from, to);
+    console.log(`migrated ${s}: ${from} -> ${to}`);
+  }
+  if (!DRY) console.log("moved folders are now deletions in git: commit the docs/features removals when ready");
+}
+
+// ---------- refs: PRs and issue links ----------
 export function parsePrRef(s) {
   const m = String(s).trim().match(/^(?:#?(\d+)|https?:\/\/\S+\/pull\/(\d+)\/?)$/);
   if (!m) fail(`not a PR number or URL: ${s}`);
@@ -372,7 +415,6 @@ export function parseIssue(s) {
   }
   return { ref: /^\d+$/.test(s) ? `#${s}` : s };
 }
-const isGithubIssue = (i) => /^#\d+$/.test(i.ref) || /github\.com\/.+\/issues\/\d+/.test(i.url || "");
 function upsert(list, item, key) {
   const i = list.findIndex((x) => x[key] === item[key]);
   if (i >= 0) list[i] = { ...list[i], ...item }; else list.push(item);
@@ -389,29 +431,19 @@ function ghPr(ctx, ref) {
   const state = j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : j.isDraft ? "draft" : "open";
   return { number: j.number, url: j.url, branch: j.headRefName, base: j.baseRefName, state, checked: now() };
 }
-function ghIssue(ctx, issue) {
-  const j = ghJson(ctx, ["issue", "view", issue.url || issue.ref.replace(/^#/, ""), "--json", "state,url"]);
-  return j ? { ref: issue.ref, url: j.url, state: String(j.state).toLowerCase(), checked: now() } : null;
-}
-
 // network outside the lock; results are merged into a fresh read
 function observe(ctx, prog) {
-  const prs = new Map(), issues = new Map();
-  const seeIssue = (i) => { if (isGithubIssue(i) && i.state !== "closed" && !issues.has(i.ref)) issues.set(i.ref, ghIssue(ctx, i)); };
+  const prs = new Map();
   for (const t of Object.values(prog.tickets)) {
     if (t.status === "done") continue;
     for (const pr of t.prs) if (!prs.has(pr.number) && !(["merged", "closed"].includes(pr.state) && pr.checked)) prs.set(pr.number, ghPr(ctx, pr.url || pr.number));
-    t.issues.forEach(seeIssue);
   }
-  prog.issues.forEach(seeIssue);
-  return { prs, issues };
+  return { prs };
 }
-function applyObserved(prog, { prs, issues }) {
+function applyObserved(prog, { prs }) {
   let changed = false;
   const pr = (x) => { const o = prs.get(x.number); if (!o) return x; changed = true; return { ...x, ...o }; };
-  const is = (x) => { const o = issues.get(x.ref); if (!o) return x; changed = true; return { ...x, ...o }; };
-  for (const t of Object.values(prog.tickets)) { t.prs = t.prs.map(pr); t.issues = t.issues.map(is); }
-  prog.issues = prog.issues.map(is);
+  for (const t of Object.values(prog.tickets)) t.prs = t.prs.map(pr);
   return changed;
 }
 
@@ -444,7 +476,7 @@ export function ticketStartWarnings(tickets, prog, id, { resume = false } = {}) 
   if (st[t.id].status === "done") warnings.push(`ticket ${t.id} is done; starting again reopens it`);
   if (!saved?.reopened && saved?.prs?.length && saved.prs.every((pr) => pr.state === "merged")) warnings.push(`ticket ${t.id} PRs are merged: use /dt-check-merged rather than treating old PRs as new work`);
   if (!resume) {
-    if (prog.gates.G2?.state !== "approved") warnings.push("plan approval required (/dt-approve plan); overriding does not approve it");
+    if (prog.gates.G2?.state !== "approved") warnings.push("plan approval required (/dt-approve-plan); overriding does not approve it");
     for (const blocker of [...(prog.blockers || []), ...(saved?.blockers || [])]) warnings.push(`saved blocker: ${blocker}`);
     const dependency = dependencyWarning(t, st);
     if (dependency) warnings.push(dependency);
@@ -522,25 +554,6 @@ export function phaseOf(prog, { tickets, st }) {
   return "build";
 }
 
-// what the state implies, used when nobody recorded a next step
-export function suggestNext({ slug, prog, tickets, st }) {
-  const g = prog.gates.G2?.state;
-  if (g === "pending") return "/dt-approve plan";
-  if (g !== "approved" || !tickets.length) return `/dt-revise ${slug}`;
-  const merged = tickets.find((t) => st[t.id].note);
-  if (merged) return "/dt-check-merged";
-  const review = tickets.find((t) => st[t.id].status === "review");
-  if (review) {
-    // A ticket whose acceptance is "changes" already got a review verdict: the
-    // next step is to apply the fixes by resuming its lane, not to re-review.
-    if (prog.tickets[review.id]?.acceptance?.state === "changes") return `/dt-lane ${slug} ${review.id}`;
-    return `/dt-review ${slug} ${review.id}`;
-  }
-  try { pickReady(tickets, st); return `/dt-lane ${slug}`; } catch { /* no spare runnable work */ }
-  const allDone = tickets.length && tickets.every((t) => st[t.id].status === "done");
-  return allDone ? "feature complete" : `/dt-lane ${slug}`;
-}
-
 export function ago(s, nowMs = Date.now()) {
   if (!s) return "never";
   const t = Date.parse(/T/.test(s) ? s : `${s.replace(" ", "T")}Z`);
@@ -562,9 +575,12 @@ function checkedLabel(prs, nowMs) {
   return ` (checked ${ago(times.sort()[0], nowMs)})`;
 }
 
-export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [], next, suggested, refreshFailed = 0, nowMs = Date.now() }) {
+export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [], next, epic, refreshFailed = 0, nowMs = Date.now() }) {
   const lines = [`**${slug}** · ${[feature.tier, feature.type].filter(Boolean).join(" ")} · ${phase} · saved ${ago(prog.updated, nowMs)}`,
     `- Gates: ${gateLine(prog)}`];
+  if (feature.tier === "T2" && epic) {
+    lines.push(epic.n ? `- Epic: ${epic.n} ${epic.title} · ${epic.remaining - 1} more in docs/direction.md` : "- Epic: none left — the T2 project is complete");
+  }
   const inFlight = tickets.filter((t) => ["in_progress", "review"].includes(st[t.id].status));
   if (tickets.length) {
     const done = tickets.filter((t) => st[t.id].status === "done").length;
@@ -586,20 +602,23 @@ export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [
   if (prog.issues.length) lines.push(`- Issues: ${prog.issues.map(issueLabel).join(" · ")}`);
   if (prog.blockers.length) lines.push(`- Blockers: ${prog.blockers.join(" · ")}`);
   if (prog.todo.length) lines.push(`- Todo: ${prog.todo.join(" · ")}`);
-  if (refreshFailed) lines.push(`- ⚠ ${refreshFailed} PR/issue refresh${refreshFailed === 1 ? "" : "es"} failed (gh): showing the last saved state`);
-  lines.push(`- **Next:** ${next}`);
-  if (suggested && suggested !== next) lines.push(`- Suggested from state: ${suggested.startsWith("/") ? `\`${suggested}\`` : suggested}`);
+  if (refreshFailed) lines.push(`- ⚠ ${refreshFailed} PR refresh${refreshFailed === 1 ? "" : "es"} failed (gh): showing the last saved state`);
+  lines.push(`- **Next:** ${next || "none recorded"}`);
   return lines.join("\n");
 }
 
 export function resumeInstructions({ slug, dir, next, ctx }) {
   const workspace = ctx ? getWorkspace(getPlugins(ctx)) : null;
   const where = workspace?.resumeWhere?.(ctx) || "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`) or, when the main checkout is free, directly in it on the ticket branch; T0 tickets, planning and reviews run from the main checkout.";
-  return [`Resume the dev-turbo feature "${slug}" from the brief above. This session has no other memory of it: the feature folder is the source of truth (${dir}: feature.json, spec.md, tickets/, progress.json).`,
+  const tier = ctx ? readJson(path.join(dir, "feature.json")).tier : "T2";
+  const memory = tier === "T2"
+    ? `${dir}: feature.json, tickets/, progress.json (the current epic), plus docs/direction.md and docs/history.md committed in the repo`
+    : `${dir}: feature.json, tickets/, progress.json`;
+  return [`Resume the dev-turbo feature "${slug}" from the brief above. This session has no other memory of it: ${memory} is the source of truth.`,
     "",
-    `1. Next step: ${next}`,
+    `1. Next step: ${next || "none recorded — continue from the saved state in the brief above"}`,
     `2. ${where} If this is the wrong checkout, tell me where to open pi and stop.`,
-    "3. If the step belongs to a workflow command (/dt-lane, /dt-review, /dt-revise), read its template in ~/.pi/agent/prompts/ first and follow its rules. Read only what the step needs: the ticket, the spec sections it names, the code it touches; never every ticket.",
+    "3. If the step belongs to a workflow command (/dt-lane, /dt-review, /dt-revise) or closes an epic, read its template in ~/.pi/agent/prompts/ first and follow its rules. Read only what the step needs: the ticket, the plan section it names, the code it touches; never every ticket.",
     `4. Before you stop, hand over, or ask me to approve anything, save the current state with \`node ~/.pi/agent/dt/dt.mjs progress ${slug} [--ticket ID] ...\` (it replaces the old state; never edit progress.json by hand).`].join("\n");
 }
 
@@ -636,33 +655,33 @@ function collect(ctx, slug, { gh = true } = {}) {
   let refreshFailed = 0;
   if (gh && !DRY) {
     const obs = observe(ctx, prog);
-    refreshFailed = [...obs.prs.values(), ...obs.issues.values()].filter((v) => !v).length;
+    refreshFailed = [...obs.prs.values()].filter((v) => !v).length;
     // observed facts do not count as a saved step: "updated" stays the time of the last checkpoint
-    if (obs.prs.size || obs.issues.size) prog = updateProgress(ctx, slug, (fresh) => applyObserved(fresh, obs), { touch: false });
+    if (obs.prs.size) prog = updateProgress(ctx, slug, (fresh) => applyObserved(fresh, obs), { touch: false });
   }
   legacyQuickPlan(feature, prog);
-  const hasSpec = fs.existsSync(p.spec);
-  // A saved T2 spec and tickets can use the unified approval in place of a pending
+  const hasPlan = fs.existsSync(p.direction) || fs.existsSync(p.spec);
+  // A saved T2 roadmap (or legacy spec) and tickets can use the unified approval in place of a pending
   // architecture gate. Only the user's approval writes a G2 decision to disk.
-  if (!prog.gates.G2 && prog.gates.G0?.state === "approved" && prog.gates.G1?.state === "pending" && hasSpec && tickets.length) {
+  if (!prog.gates.G2 && prog.gates.G0?.state === "approved" && prog.gates.G1?.state === "pending" && hasPlan && tickets.length) {
     prog.gates.G2 = { ...prog.gates.G1 };
   }
   const st = deriveStatuses(tickets, prog);
-  return { p, feature, tickets, prog, st, refreshFailed, hasSpec, phase: phaseOf(prog, { tickets, st }) };
+  return { p, feature, tickets, prog, st, refreshFailed, hasPlan, epic: epicInfo(p), phase: phaseOf(prog, { tickets, st }) };
 }
 
-function nextOf(slug, d) {
-  const suggested = suggestNext({ slug, ...d });
-  if (d.prog.gates.G2?.state === "pending") return { next: suggested, suggested };
+// Recorded next steps written before the approval rename still route to the current command.
+const normalizeNext = (s) => String(s || "").replace(/\/dt-approve(?:\s+plan)?(?=\s|$)/g, "/dt-approve-plan");
+
+// Only recorded next steps surface on resume; nothing is inferred from the state.
+function nextOf(d) {
   const inFlight = d.tickets.filter((t) => ["in_progress", "review"].includes(d.st[t.id].status));
   const ticketNext = inFlight.map((t) => {
     const n = d.prog.tickets[t.id]?.next;
     return n && !statusOnly(n) && !advisoryDrift(n) && (n.startsWith("/") ? n : `${t.id}: ${n}`);
   }).find(Boolean);
   const saved = (!statusOnly(d.prog.next) && !advisoryDrift(d.prog.next) && d.prog.next) || "";
-  const genericLane = new RegExp(`^/dt-lane(?: ${esc(slug)})?(?: next)?$`);
-  const reviewDue = suggested.startsWith(`/dt-review ${slug} `) && (!saved || genericLane.test(saved.trim()));
-  return { next: reviewDue ? suggested : saved || ticketNext || suggested, suggested };
+  return { next: normalizeNext(saved || ticketNext || "") };
 }
 
 // Read-only snapshot for the /dt-status extension. No observers, writers or lane actions.
@@ -670,7 +689,7 @@ export function readFeatureStatus(ctx, slug) {
   const p = mustFeature(ctx, slug);
   if (!fs.existsSync(p.progress)) fail(`missing ${p.progress}: cannot report saved ticket completion`);
   const d = collect(ctx, slug, { gh: false });
-  return { ...d, ...nextOf(slug, d) };
+  return { ...d, ...nextOf(d) };
 }
 
 function listFeatures(ctx) {
@@ -678,7 +697,7 @@ function listFeatures(ctx) {
   return fs.readdirSync(ctx.featuresBase).filter((s) => fs.existsSync(path.join(ctx.featuresBase, s, "feature.json"))).map((slug) => {
     try {
       const d = collect(ctx, slug, { gh: false });
-      const { next } = nextOf(slug, d);
+      const { next } = nextOf(d);
       const done = d.tickets.filter((t) => d.st[t.id].status === "done").length;
       const board = d.tickets.length ? ` · ${done}/${d.tickets.length} done` : "";
       return { slug, tier: d.feature.tier || "", type: d.feature.type || "", phase: d.phase, next, updated: d.prog.updated,
@@ -696,7 +715,7 @@ function cmdInfo(ctx) {
   const lines = workspace?.infoLines
     ? workspace.infoLines(ctx)
     : [`repo: ${ctx.key}`, `root: ${ctx.root}${ctx.isWorktree ? " (worktree)" : ""}`, `main: ${ctx.main}`, `branch: ${ctx.branch || "(detached)"}`,
-      `features: ${ctx.featuresBase} (main checkout, committed)`,
+      `features: ${ctx.featuresBase} (outside the repo, shared by lanes)`,
       `checks: ${ctx.checks || "(unset: ask once, then `dt.mjs config set checks \"<cmd>\"`)"}`];
   if (ctx.plugins?.length) lines.push(`plugins: ${ctx.plugins.join(", ")}`);
   console.log(lines.join("\n"));
@@ -720,10 +739,10 @@ function cmdResume(ctx, slug) {
     return console.log(`${list.map((f) => f.label).join("\n")}\n\nbrief: dt.mjs resume <slug>`);
   }
   const d = collect(ctx, slug, { gh: !flag("--no-gh") });
-  const { next, suggested } = nextOf(slug, d);
-  const brief = renderBrief({ slug, ...d, lanes: laneInfo(ctx, slug).labels, next, suggested });
+  const { next } = nextOf(d);
+  const brief = renderBrief({ slug, ...d, lanes: laneInfo(ctx, slug).labels, next });
   const instructions = resumeInstructions({ slug, dir: d.p.dir, next, ctx });
-  if (flag("--json")) console.log(JSON.stringify({ slug, dir: d.p.dir, phase: d.phase, next, suggested, brief, instructions }, null, 2));
+  if (flag("--json")) console.log(JSON.stringify({ slug, dir: d.p.dir, phase: d.phase, next, brief, instructions }, null, 2));
   else if (flag("--prompt")) console.log(`${brief}\n\n${instructions}`);
   else console.log(brief);
 }
@@ -837,10 +856,9 @@ function describe(ctx, slug, t, where) {
 function dirty(ctx) {
   const workspace = getWorkspace(getPlugins(ctx));
   if (workspace?.dirty) return workspace.dirty(ctx, { git });
-  const rel = path.relative(ctx.root, ctx.featuresBase);
-  const exclude = rel && !rel.startsWith("..") ? [`:(exclude)${rel}`] : [];
-  // NUL separators preserve spaces, newlines and rename paths without terminal escapes.
-  return git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".", ...exclude], { cwd: ctx.root, raw: true });
+  // Feature folders live outside the repository; a retired in-repo docs/features (committed
+  // or leftover) never counts as uncommitted changes either.
+  return git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".", ":(exclude)docs/features"], { cwd: ctx.root, raw: true });
 }
 
 function dirtyWarning(ctx, status) {
@@ -985,10 +1003,6 @@ function cmdNext(ctx, slug) {
         && (ctx.branch === ctx.main || mergedAway) && !checkoutDirty() && scanPeers()?.length === 0;
       here = local || inPlace || ((override || checking) && (ctx.isWorktree || switching || Boolean(checkout) || occupied.length));
       where = here ? ctx.root : e.worktree || (resume ? ctx.root : path.join(path.dirname(ctx.mainRoot), `${path.basename(ctx.mainRoot)}.lane-${t.id}`));
-      if (!resume && !local && (!here || (!override && !checking))) {
-        const rel = path.relative(ctx.root, P(ctx, slug).tickets);
-        enforce(git(["cat-file", "-e", `origin/${ctx.main}:${rel}`], { cwd: ctx.root, soft: true }) === null, `tickets are not on origin/${ctx.main} yet: commit and push ${rel} first`);
-      }
       if (!here && !resume) enforce(fs.existsSync(where), `${where} already exists`);
       if (!local && (ctx.isWorktree || !resume || (override && checkout))) e.worktree = where;
     } else {
@@ -1055,37 +1069,6 @@ function cmdNext(ctx, slug) {
   notifyFeaturesWrite(ctx, slug, `dt: start ${slug} ticket ${t.id}`);
 }
 
-function issueNumber(url) { return +(url.match(/\/(\d+)\s*$/)?.[1] || 0); }
-
-function createFeatureIssue(ctx, slug, p, prog) {
-  const existing = prog.issues.find(isGithubIssue);
-  if (existing) { console.log(`feature issue already exists: ${existing.ref}`); return null; }
-  if (!fs.existsSync(p.spec)) fail(`no ${p.spec}`);
-  const url = run("gh", ["issue", "create", "--title", `Feature: ${slug}`, "--body-file", p.spec], { cwd: ctx.root });
-  if (DRY) return null;
-  console.log(`feature issue: ${url}`);
-  return { ref: `#${issueNumber(url)}`, url, state: "open" };
-}
-
-function createTicketIssues(ctx, slug, p, prog) {
-  const tickets = loadTickets(ctx, slug);
-  const created = {};
-  const refOf = (t) => (created[t.id] || prog.tickets[t.id]?.issues.find(isGithubIssue))?.ref;
-  for (const t of tickets) {
-    if (refOf(t)) continue;
-    const url = run("gh", ["issue", "create", "--title", `${slug} ${t.id}: ${t.title}`, "--body-file", t.file], { cwd: ctx.root });
-    if (!DRY) created[t.id] = { ref: `#${issueNumber(url)}`, url, state: "open" };
-  }
-  const feature = prog.issues.find(isGithubIssue);
-  if (feature && !DRY) {
-    const tmp = path.join(os.tmpdir(), `dt-${slug}-feature.md`);
-    fs.writeFileSync(tmp, fs.readFileSync(p.spec, "utf8") + "\n\n## Tickets\n\n" + tickets.map((t) => `- [ ] ${refOf(t) || ""} ${t.id} ${t.title}`).join("\n") + "\n");
-    run("gh", ["issue", "edit", feature.ref.replace(/^#/, ""), "--body-file", tmp], { cwd: ctx.root });
-  }
-  console.log(`ticket issues: ${Object.keys(created).length} created${feature ? `, task list updated on ${feature.ref}` : ""}`);
-  return created;
-}
-
 function afterMerge(ctx, slug, id) {
   const workspace = getWorkspace(getPlugins(ctx));
   if (workspace?.afterMerge) return workspace.afterMerge(ctx, slug, id, pluginApi());
@@ -1140,7 +1123,9 @@ function cmdGate(ctx, slug, n, decision) {
     if (!count) fail(`no tickets in ${p.tickets}: write the plan before approving it`);
     if (tier === "T0" && count !== 1) fail("a T0 plan is exactly one ticket (00); choose T1 or T2 for more");
     if (tier === "T1" && count > 5) fail("a T1 plan has at most 5 tickets; choose T2 for more");
-    if (tier === "T2" && !fs.existsSync(p.spec)) fail(`no ${p.spec}: T2 plans need a brief`);
+    if (tier === "T2" && count > 5) fail("a T2 epic has at most 5 tickets; close the current epic and start the next one for more");
+    // A T2 roadmap is docs/direction.md in the repo (legacy spec.md still accepted).
+    if (tier === "T2" && !fs.existsSync(p.direction) && !fs.existsSync(p.spec)) fail(`no ${p.direction}: T2 plans need docs/direction.md with the future epics`);
   };
   if (n === 0) {
     const tier = opt("--tier"), type = opt("--type");
@@ -1158,19 +1143,6 @@ function cmdGate(ctx, slug, n, decision) {
     if (!ticket) fail("gate 3 needs --ticket ID (the ticket being merged)");
     findTicket(loadTickets(ctx, slug), ticket);
   }
-  // GitHub side effects first, outside the lock (plugins may override via onGateApprove)
-  let featureIssue = null, ticketIssues = {};
-  if (decision === "approve" && n !== 3 && tier !== "T0") {
-    const hookResult = runHookFirst(plugins, "onGateApprove", { ctx, slug, gate: n, tier, p, prog: loadProgress(ctx, slug), api });
-    if (hookResult?.handled) {
-      featureIssue = hookResult.featureIssue || null;
-      ticketIssues = hookResult.ticketIssues || {};
-    } else {
-      // T1 has no brief to describe the feature, so only its tickets get issues.
-      if (tier === "T2") featureIssue = createFeatureIssue(ctx, slug, p, loadProgress(ctx, slug));
-      ticketIssues = createTicketIssues(ctx, slug, p, { ...loadProgress(ctx, slug), issues: featureIssue ? [featureIssue] : loadProgress(ctx, slug).issues });
-    }
-  }
   const prog = updateProgress(ctx, slug, (prog) => {
     if (n === 3) {
       const e = ticketOf(prog, ticket);
@@ -1182,10 +1154,8 @@ function cmdGate(ctx, slug, n, decision) {
       if (n === 0) prog.gates.G0 = state;
       prog.gates.G2 = state;
     }
-    if (featureIssue) upsert(prog.issues, featureIssue, "ref");
-    for (const [id, issue] of Object.entries(ticketIssues)) upsert(ticketOf(prog, id).issues, issue, "ref");
-    // approvals clear the feature's next step: the brief then derives it from the state
-    prog.next = decision === "approve" ? "" : decision === "pending" ? (n === 3 ? `Gate 3: waiting for my decision${note ? ` (${note})` : ""}` : "/dt-approve plan") : `${n === 3 ? "Gate 3" : "Plan"} changes requested: ${note || "(no note)"}`;
+    // approvals clear the feature's next step: only the next recorded step surfaces on resume
+    prog.next = decision === "approve" ? "" : decision === "pending" ? (n === 3 ? `Gate 3: waiting for my decision${note ? ` (${note})` : ""}` : "/dt-approve-plan") : `${n === 3 ? "Gate 3" : "Plan"} changes requested: ${note || "(no note)"}`;
   });
   if (n === 3 && decision !== "approve") {
     const warn = unsavedPrWarning(slug, ticket, ticketOf(prog, ticket));
@@ -1193,12 +1163,138 @@ function cmdGate(ctx, slug, n, decision) {
   }
   const label = `G${n} ${decision}${ticket ? ` ticket ${ticket}` : ""}`;
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
-  if (n === 3 && decision === "approve") afterMerge(ctx, slug, ticket);
-  notifyFeaturesWrite(ctx, slug, `dt: ${label} ${slug}`);
-  if (decision === "approve") {
-    const tickets = loadTickets(ctx, slug), st = deriveStatuses(tickets, prog);
-    console.log(`next: ${suggestNext({ slug, feature: readJson(p.feature), prog, tickets, st })}`);
+  if (n === 3 && decision === "approve") {
+    afterMerge(ctx, slug, ticket);
+    // The last closed ticket of the current epic closes the epic automatically.
+    maybeCloseEpic(ctx, slug, tier, prog);
   }
+  notifyFeaturesWrite(ctx, slug, `dt: ${label} ${slug}`);
+}
+
+// ---------- T2 epics ----------
+// A T2 project is a sequence of T1-sized epics. The roadmap (docs/direction.md in the repo)
+// lists future epics in build order; the current epic is its first entry. The epic closes
+// automatically as soon as its last ticket is done (gate 3 approve): history.md gets a
+// generated section, the built entry is pruned from direction.md, tickets and progress are
+// archived under epics/<n>-<title>/, and the repo README is checked for a "what shipped"
+// mention.
+const epicArchiveName = (name) => name.trim().toLowerCase().replace(/[^\w\s-]+/g, "").replace(/\s+/g, "-");
+// Strips a trailing marker like "(new)" or "(spike)" from an epic title.
+const epicTitle = (title) => title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+
+// Appends a section to a markdown file, separating it from existing content.
+function appendSection(file, section) {
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const head = existing.trim() ? existing.trimEnd() + "\n\n" : "";
+  fs.writeFileSync(file, head + section.trimStart() + "\n");
+}
+
+// One section per closed epic: the decision trace of what shipped, not a changelog.
+function shippedHistoryEntry(info, tickets, prog) {
+  const closed = new Date().toISOString().slice(0, 10);
+  const rows = tickets.map((t) => {
+    const v = prog.tickets[t.id]?.verification;
+    return `- ${t.id} ${t.title}: ${(v || "merged").split("\n")[0].slice(0, 140)}`;
+  }).join("\n");
+  return `## ${info.n}. ${epicTitle(info.title)} (closed ${closed})\n\n${rows}\n`;
+}
+
+// Removes the current epic's section (the first `## <n>.` heading) from the roadmap.
+function pruneDirectionEntry(file, info) {
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return false; }
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => new RegExp(`^##\\s*${info.n}\\.`).test(l.trim()));
+  if (start === -1) return false;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) if (/^##\s/.test(lines[i])) { end = i; break; }
+  const rest = lines.slice(end).join("\n").trim();
+  fs.writeFileSync(file, rest ? rest + "\n" : "");
+  return true;
+}
+
+// The repo README should mention what shipped. Returns the README path when it does not
+// mention the epic (title without a trailing marker), or an empty string when nothing to do.
+function readmeNeedsUpdate(ctx, info) {
+  const readme = path.join(ctx.mainRoot || ctx.root || "", "README.md");
+  if (!fs.existsSync(readme)) return "";
+  let text;
+  try { text = fs.readFileSync(readme, "utf8"); } catch { return ""; }
+  const title = epicTitle(info.title);
+  return title && !new RegExp(esc(title), "i").test(text) ? readme : "";
+}
+
+// Closes the current epic as soon as its last ticket passes gate 3. No-op for every other
+// ticket state: cancelled or rejected tickets keep the epic open.
+function maybeCloseEpic(ctx, slug, tier, prog) {
+  if (tier !== "T2" || DRY) return;
+  const p = P(ctx, slug);
+  const info = epicInfo(p);
+  if (!info?.n) return;
+  const tickets = loadTickets(ctx, slug);
+  if (!tickets.length || tickets.some((t) => prog.tickets[t.id]?.status !== "done")) return;
+  const name = `${info.n} ${epicTitle(info.title)}`;
+  const dir = path.join(p.dir, "epics", epicArchiveName(name));
+  if (fs.existsSync(dir)) return; // never archive over an already closed epic
+  appendSection(p.history, shippedHistoryEntry(info, tickets, prog));
+  pruneDirectionEntry(p.direction, info);
+  withLock(p.progress, () => {
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(p.tickets)) fs.renameSync(p.tickets, path.join(dir, "tickets"));
+    if (fs.existsSync(p.progress)) fs.renameSync(p.progress, path.join(dir, "progress.json"));
+    const next = epicInfo(p);
+    const readme = readmeNeedsUpdate(ctx, info);
+    const nextName = next?.n ? `${next.n} ${next.title}` : "";
+    const fresh = { gates: { G0: prog.gates?.G0, ...(prog.gates?.G2 ? { G2: prog.gates.G2 } : {}) }, updated: now() };
+    const steps = [];
+    if (readme) steps.push(`update ${readme} with what shipped: ${info.n} ${epicTitle(info.title)}`);
+    if (nextName) steps.push(`write the tickets for the next epic: ${nextName}`);
+    fresh.next = steps.length ? steps.join("; then ") : "all epics done: the T2 project is complete";
+    writeJson(p.progress, fresh);
+    fs.mkdirSync(p.tickets, { recursive: true });
+    console.log(`epic closed: ${info.n} ${epicTitle(info.title)}`);
+    console.log(`  archived -> ${dir}`);
+    console.log(`  history entry appended to ${p.history}; ${p.direction} pruned — commit both`);
+    if (readme) console.log(`  ${readme} does not mention the shipped epic yet — update it`);
+    console.log(nextName ? `next epic: ${nextName} — write its tickets in ${p.tickets} (T1 format)` : "project complete: no future epics left in docs/direction.md");
+  });
+}
+function cmdEpic(ctx, slug) {
+  const p = mustFeature(ctx, slug);
+  const info = epicInfo(p);
+  const archivedDir = path.join(p.dir, "epics");
+  const archived = fs.existsSync(archivedDir) ? fs.readdirSync(archivedDir).sort() : [];
+  if (flag("--json")) return console.log(JSON.stringify({ slug, current: info?.n ? { n: info.n, title: info.title, remaining: info.remaining } : null, archived }, null, 2));
+  if (!info) return console.log(`no ${p.direction}: write the future epics there (## <n>. <title>) and commit the file`);
+  if (!info.n) return console.log(`no future epics in ${p.direction}: the T2 project is complete`);
+  console.log([`current epic: ${info.n} ${info.title}`, `remaining: ${info.remaining - 1} more in ${p.direction}`, ...(archived.length ? [`archived: ${archived.join(", ")}`] : [])].join("\n"));
+}
+
+function cmdEpicClose(ctx, slug) {
+  const p = mustFeature(ctx, slug);
+  const tier = readJson(p.feature).tier || "T2";
+  if (tier !== "T2") fail("epic close applies to T2 projects only");
+  const name = opt("--epic");
+  if (!name) fail('usage: dt.mjs epic <slug> close --epic "<n> <title>"');
+  const prog = readJson(p.progress, {});
+  const inFlight = Object.entries(prog.tickets || {}).filter(([, t]) => ["in_progress", "review"].includes(t.status));
+  if (inFlight.length) fail(`cannot close the epic: ticket${inFlight.length === 1 ? "" : "s"} ${inFlight.map(([id]) => id).join(", ")} still in flight — finish or close them first`);
+  const dir = path.join(p.dir, "epics", name.trim().toLowerCase().replace(/[^\w\s-]+/g, "").replace(/\s+/g, "-"));
+  if (fs.existsSync(dir)) fail(`${dir} already exists: archiving over a closed epic is not allowed`);
+  if (!fs.existsSync(p.tickets) && !fs.existsSync(p.progress)) fail("nothing to archive: the current epic has no tickets or progress");
+  if (DRY) return console.log(`(dry-run) would archive epic ${name} to ${dir} and start the next epic`);
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(p.tickets)) fs.renameSync(p.tickets, path.join(dir, "tickets"));
+  if (fs.existsSync(p.progress)) fs.renameSync(p.progress, path.join(dir, "progress.json"));
+  const info = epicInfo(p);
+  // The roadmap approval persists across epics; only the current epic's ticket state reset.
+  const fresh = { gates: { G0: prog.gates?.G0, ...(prog.gates?.G2 ? { G2: prog.gates.G2 } : {}) }, updated: now() };
+  fresh.next = info?.n ? `write the tickets for the next epic: ${info.n} ${info.title}` : "all epics done: the T2 project is complete";
+  writeJson(p.progress, fresh);
+  fs.mkdirSync(p.tickets, { recursive: true });
+  notifyFeaturesWrite(ctx, slug, `dt: epic close ${slug}: ${name}`);
+  console.log(`archived epic ${name} -> ${dir}`);
+  console.log(info?.n ? `next epic: ${info.n} ${info.title} — write its tickets in ${p.tickets} (T1 format), commit any docs edits` : "project complete: no future epics left in docs/direction.md");
 }
 
 // A T0 task is a single local ticket, so its title stands alone; T1/T2 titles name the feature and ticket.
@@ -1225,8 +1321,6 @@ function cmdPr(ctx, slug, id) {
     const formatted = runHookFirst(plugins, "formatPr", { ctx, slug, ticket: t, saved, body: rawBody, tier, api });
     title = formatted?.title ?? ticketPrTitle(slug, t, tier);
     body = formatted?.body ?? rawBody;
-    const closes = (saved?.issues || []).filter(isGithubIssue).map((i) => `Closes ${i.ref}`);
-    body += closes.length ? `\n\n${closes.join("\n")}\n` : "";
   }
   const createArgs = collectHookArray(plugins, "prCreateArgs", { ctx, slug, ticket: t, saved, api });
   const isDraft = createArgs.includes("--draft");
@@ -1303,16 +1397,11 @@ function selftest() {
   t("phase follows the plan gate", phaseOf(normalizeProgress(), { tickets: [], st: {} }) === "planning"
     && phaseOf(normalizeProgress({ gates: { G2: { state: "pending" } } }), { tickets: [], st: {} }) === "planning: plan approval pending"
     && phaseOf(prog, { tickets, st }) === "build");
-  t("suggest revise, plan approval, merge and lane", suggestNext({ ...base, prog: normalizeProgress(), st: st0 }) === "/dt-revise f"
-    && suggestNext({ ...base, prog: normalizeProgress({ gates: { G2: { state: "pending" } } }), st: st0 }) === "/dt-approve plan"
-    && suggestNext({ ...base, prog: normalizeProgress({ gates: { G1: { state: "approved" } } }), st: st0 }) === "/dt-revise f"
-    && suggestNext({ ...base, prog, st }) === "/dt-check-merged"
-    && suggestNext({ ...base, prog: normalizeProgress({ ...prog, tickets: { "00": { status: "done" } } }), st: st0 }) === "/dt-lane f"
-    && !("drift" in compactProgress(normalizeProgress({ ...prog, drift: { merges_since: 2 } }))));
+  t("no next command is inferred from the state", !("drift" in compactProgress(normalizeProgress({ ...prog, drift: { merges_since: 2 } }))));
   t("ago", ago("2025-10-31T10:00Z", Date.parse("2025-10-31T12:00Z")) === "2h ago" && ago("2025-10-31 11:30", Date.parse("2025-10-31T12:00Z")) === "30m ago" && ago("") === "never");
-  const brief = renderBrief({ ...base, prog, st, phase: "build", next: "01: make it green", suggested: "/dt-lane f 01", nowMs: Date.parse("2025-10-31T12:00Z") });
+  const brief = renderBrief({ ...base, prog, st, phase: "build", next: "01: make it green", nowMs: Date.parse("2025-10-31T12:00Z") });
   t("brief shows board, in-flight tickets and next", brief.includes("1/5 done · in flight 2 (01 in_progress, 02 review)") && brief.includes("PRs: #5 merged (checked 2h ago)")
-    && brief.includes("- **Next:** 01: make it green") && brief.includes("`/dt-lane f 01`") && brief.split("\n").length <= 12);
+    && brief.includes("- **Next:** 01: make it green") && !brief.includes("Suggested from state") && brief.split("\n").length <= 12);
   console.log(bad ? `${bad} failing` : "all good");
   process.exit(bad ? 1 : 0);
 }
@@ -1321,16 +1410,18 @@ function selftest() {
 const HELP = {
   "": {
     usage: "dt.mjs <command> [options]",
-    description: "Dev-turbo workflow tools. Node 18+, zero dependencies.\nThe feature folder (feature.json, spec.md, tickets/, progress.json) is the only memory between sessions.",
+    description: "Dev-turbo workflow tools. Node 18+, zero dependencies.\nThe feature folder (feature.json, tickets/, progress.json) is the memory between sessions; T2 projects\nadditionally keep their epic roadmap in docs/direction.md and docs/history.md in the repo.",
     commands: [
       ["info", "Show repository configuration and context"],
       ["config", "Update repository configuration"],
       ["resume", "List features, or show a short brief of one"],
       ["progress", "Show or update a feature's current state"],
       ["migrate-progress", "Replace legacy ticket lanes with optional worktree paths"],
+      ["migrate-features", "Move in-repo docs/features into the shared features folder"],
       ["status", "Show the feature board"],
       ["next", "Start a ready ticket in a worktree (T1/T2) or on the current branch (T0)"],
       ["gate", "Record a gate decision and its follow-up actions"],
+      ["epic", "Show or close the current epic of a T2 project"],
       ["pr", "Open a ticket pull request"],
       ["comment", "Post review findings on a pull request"],
       ["selftest", "Test pure workflow logic without Git or network access"],
@@ -1358,8 +1449,8 @@ const HELP = {
   },
   resume: {
     usage: "dt.mjs resume [<slug>] [--json] [--prompt] [--no-gh]",
-    description: "Without a slug: list this repository's features with their phase and next step.\nWith a slug: refresh PR and GitHub issue states, save them, and print a short brief.",
-    options: [["--json", "Print machine-readable output (used by /dt-resume)"], ["--prompt", "Print the brief plus instructions for a fresh session"], ["--no-gh", "Skip refreshing PRs and issues from GitHub"]],
+    description: "Without a slug: list this repository's features with their phase and next step.\nWith a slug: refresh PR states from GitHub, save them, and print a short brief.",
+    options: [["--json", "Print machine-readable output (used by /dt-resume)"], ["--prompt", "Print the brief plus instructions for a fresh session"], ["--no-gh", "Skip refreshing PR states from GitHub"]],
   },
   progress: {
     usage: "dt.mjs progress <slug> [--ticket ID] [updates]",
@@ -1387,7 +1478,7 @@ const HELP = {
   status: {
     usage: "dt.mjs status <slug> [--no-gh]",
     description: "Print phase, gates, kanban, dependencies and unsafe pairs. Refreshes PR states unless --no-gh.",
-    options: [["--no-gh", "Skip refreshing PRs and issues from GitHub"]],
+    options: [["--no-gh", "Skip refreshing PR states from GitHub"]],
   },
   next: {
     usage: "dt.mjs next <slug> --owner ID [--ticket ID] [--force|--override] [--check-only] [--dry-run]",
@@ -1396,15 +1487,20 @@ const HELP = {
   },
   gate: {
     usage: "dt.mjs gate <slug> <0|2|3> <approve|change|pending> [options]",
-    description: "Record a gate decision in progress.json: G0 creates the project and approves its plan, G2 re-approves a revised plan, G3 closes a ticket.\nRecord pending before asking for a decision, so a new session knows a gate is waiting.\nT1/T2 plan approval creates GitHub issues; ticket closure removes the ticket worktree.",
+    description: "Record a gate decision in progress.json: G0 creates the project and approves its plan, G2 re-approves a revised plan, G3 closes a ticket.\nRecord pending before asking for a decision, so a new session knows a gate is waiting.\nTicket closure removes the ticket worktree.",
     options: [
       ["--note TEXT", "A short note kept with the gate"],
       ["--ticket ID", "Ticket being merged (required for G3)"],
       ["--tier T0|T1|T2", "Task tier (required for G0)"],
       ["--type web|device|service|cli|mixed", "Task type (required for G0)"],
-      ["--dry-run", "Skip recording the gate and executing Git/GitHub commands"],
+      ["--dry-run", "Skip recording the gate and executing Git commands"],
     ],
-    notes: "G0 and G2 approval need ticket files: exactly one for T0, at most 5 for T1, and spec.md for T2.\nDry-run is not fully read-only: G0 still initializes feature.json.",
+    notes: "G0 and G2 approval need ticket files: exactly one for T0, at most 5 for T1, and at most 5 per epic for T2\n(which also needs docs/direction.md in the repo; a legacy spec.md is still accepted).\nDry-run is not fully read-only: G0 still initializes feature.json.",
+  },
+  epic: {
+    usage: "dt.mjs epic <slug> [close] [--json] [--epic \"<n> <title>\"]",
+    description: "T2 projects are a sequence of T1-sized epics. The current epic is the first entry of docs/direction.md in the repo;\nits tickets and progress live in the external feature folder. Without arguments, show the current epic and what remains.\nAn epic closes automatically when its last ticket passes gate 3: a generated docs/history.md section is appended, the built\nentry is pruned, tickets and progress are archived under epics/<n>-<title>/, and the repo README is checked for what shipped.\nClose stays available for manual recovery: archive the current epic under epics/<n>-<title>/ and report the next epic.",
+    options: [["--json", "Print machine-readable output"], ["--epic \"<n> <title>\"", "Number and title of the epic being archived (required for close)"], ["--dry-run", "Print the archive move without running it"]],
   },
   pr: {
     usage: "dt.mjs pr <slug> <ID> --body-file FILE [--dry-run]",
@@ -1419,6 +1515,11 @@ const HELP = {
   "migrate-progress": {
     usage: "dt.mjs migrate-progress <slug> [--dry-run]",
     description: "Remove legacy ticket lane fields, retaining absolute worktree paths as worktree. Preserve claims, gates and all other saved state under the progress lock.",
+  },
+  "migrate-features": {
+    usage: "dt.mjs migrate-features [<slug> ...] [--dry-run]",
+    description: "Move feature folders from the retired in-repo docs/features into the shared features dir (~/.pi/agent/dt/features/<repo-key>/), which is the default location. Without a slug, migrates every feature folder found (feature.json present); moved folders become git deletions to commit when ready.",
+    options: [["--dry-run", "Print the moves without running them"]],
   },
   selftest: {
     usage: "dt.mjs selftest",
@@ -1492,10 +1593,13 @@ if (isMain) {
       else if (cmd === "config") cmdConfig(ctx, rest);
       else if (cmd === "resume") cmdResume(ctx, slug);
       else if (cmd === "migrate-progress") cmdMigrateProgress(ctx, slug || fail("usage: dt.mjs migrate-progress <slug>"));
+      else if (cmd === "migrate-features") cmdMigrateFeatures(ctx, rest.filter((a) => !a.startsWith("--")));
       else if (cmd === "progress") cmdProgress(ctx, slug || fail("usage: dt.mjs progress <slug> [--ticket ID] [updates]"));
       else if (cmd === "status") cmdStatus(ctx, slug || fail("usage: dt.mjs status <slug>"));
       else if (cmd === "next") cmdNext(ctx, slug || fail("usage: dt.mjs next <slug> [--ticket ID]"));
       else if (cmd === "gate") cmdGate(ctx, slug || fail("usage: dt.mjs gate <slug> <0|2|3> approve|change|pending"), rest[1], rest[2]);
+      else if (cmd === "epic" && rest[1] === "close") cmdEpicClose(ctx, slug || fail("usage: dt.mjs epic <slug> close --epic \"<n> <title>\""));
+      else if (cmd === "epic") cmdEpic(ctx, slug || fail("usage: dt.mjs epic <slug> [close]"));
       else if (cmd === "pr") cmdPr(ctx, slug || fail("usage: dt.mjs pr <slug> <ID> --body-file FILE"), rest[1]);
       else if (cmd === "comment") cmdComment(ctx);
       else await pluginCmds[cmd].run(ctx, rest, pluginApi());

@@ -5,7 +5,7 @@ export const ENTRY = "dt-project";
 export const TYPES = ["web", "device", "service", "cli", "mixed"];
 export const COMMANDS = new Set(["dt-lane", "dt-review", "dt-revise", "dt-staging-test"]);
 // Retired commands point to their replacement instead of reaching the model as unknown prompts.
-export const RETIRED = { "dt-spec": "/dt-revise", "dt-slice": "/dt-revise", "dt-amend": "/dt-revise <change>", "dt-drift": "/dt-revise", "dt-quick": "/dt-lane" };
+export const RETIRED = { "dt-spec": "/dt-revise", "dt-slice": "/dt-revise", "dt-amend": "/dt-revise <change>", "dt-drift": "/dt-revise", "dt-quick": "/dt-lane", "dt-approve": "/dt-approve-plan" };
 export const validSlug = (slug) => typeof slug === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug);
 
 export function restoreProject(branch, repo) {
@@ -50,7 +50,8 @@ export function sessionCommand(text, slug) {
 		.replace(new RegExp(`/(?:dt-final-check|dt-accept|dt-approve(?: ticket)?) (?:${slug} )?\\d{1,2}(?=\\s|$)`, "g"), "/dt-check-merged")
 		.replace(/\/dt-approve ticket(?=\s|$)/g, "/dt-check-merged")
 		.replace(new RegExp(`/dt-(?:spec|slice|amend|drift)(?: ${slug})?(?: (?:web|device|service|cli|mixed|apply))?(?=\\s|$)`, "g"), "/dt-revise")
-		.replace(/\/dt-approve (?:architecture|slices|scope)(?=\s|$)/g, "/dt-approve plan")
+		// Legacy plan approvals and their retired aliases point at the new command.
+		.replace(/\/dt-approve(?:\s*plan| (?:architecture|slices|scope))?(?=\s|$)/g, "/dt-approve-plan")
 		.replace(new RegExp(`(/dt-(?:revise|lane|review|status|staging-test)) ${slug}(?=\\s|$)`, "g"), "$1")
 		.replace(/\/dt-lane next(?=\s|$)/g, "/dt-lane").trim();
 }

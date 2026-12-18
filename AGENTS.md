@@ -42,7 +42,7 @@ These rules take precedence over general response formatting rules.
 - Description: one short line per change, following "Writing descriptions". No test implementation, pending work, unverified checks or exclusions; those stay in `progress.json`.
 - Add `**Sequencing:** Merge after #123.` only when specific PRs must merge first.
 - Testing starts with exactly `unit tests + staging tests`, then one short suggested staging test: what to do and what to check. After a passed `/dt-staging-test`, replace the suggestion with 3 to 6 short bullets naming the passed checks. A curl or browser check that actually ran may get one simple bullet. No commands, counts, IDs, evidence paths or release-safety sections.
-- `dt.mjs pr` sets the title (`<feature> <ID>: <ticket-title>`), adds `Closes #<issue>` and needs a short `--body-file`. Preserve user-edited descriptions.
+- `dt.mjs pr` sets the title (`<feature> <ID>: <ticket-title>`) and needs a short `--body-file`. Preserve user-edited descriptions.
 
 ```markdown
 ## Description

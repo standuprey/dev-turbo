@@ -120,8 +120,11 @@ test("resume displays slugless next steps without changing explicit CLI commands
 	assert.equal(sessionCommand("/dt-lane checkout next", project.slug), "/dt-lane");
 	assert.equal(sessionCommand("Next: /dt-review checkout 00\nThen: /dt-drift checkout", project.slug), "Next: /dt-review 00\nThen: /dt-revise");
 	for (const old of ["/dt-spec checkout service", "/dt-slice checkout", "/dt-amend checkout", "/dt-drift checkout apply"]) assert.equal(sessionCommand(old, project.slug), "/dt-revise");
-	assert.equal(sessionCommand("/dt-approve slices", project.slug), "/dt-approve plan");
+	assert.equal(sessionCommand("/dt-approve slices", project.slug), "/dt-approve-plan");
+	assert.equal(sessionCommand("/dt-approve plan", project.slug), "/dt-approve-plan");
+	assert.equal(sessionCommand("/dt-approve", project.slug), "/dt-approve-plan");
 	for (const old of ["/dt-approve 00", "/dt-approve checkout 3", "/dt-approve ticket", "/dt-approve ticket 01"]) assert.equal(sessionCommand(old, project.slug), "/dt-check-merged");
+	assert.equal(sessionCommand("Approval: /dt-approve plan", project.slug), "Approval: /dt-approve-plan");
 	assert.equal(sessionCommand("/dt-resume checkout", project.slug), "/dt-resume checkout");
 	assert.equal(sessionCommand("dt.mjs gate checkout 3 approve --ticket 00", project.slug), "dt.mjs gate checkout 3 approve --ticket 00");
 });

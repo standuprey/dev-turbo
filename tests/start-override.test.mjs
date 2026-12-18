@@ -15,15 +15,16 @@ function fixture(t) {
   git(dir, "init", "--bare", "--initial-branch=main", remote);
   git(dir, "clone", remote, main);
   fs.mkdirSync(state);
-  const feature = path.join(main, "docs", "features", "demo");
+  // Features live outside the repository; the repo only needs a pushed main branch.
+  git(main, "commit", "--allow-empty", "-m", "init");
+  git(main, "push", "origin", "main");
+  const featuresBase = JSON.parse(spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../dt.mjs"), "info", "--json"], { cwd: main, env, encoding: "utf8" }).stdout).featuresBase;
+  const feature = path.join(featuresBase, "demo");
   fs.mkdirSync(path.join(feature, "tickets"), { recursive: true });
   fs.writeFileSync(path.join(feature, "feature.json"), JSON.stringify({ slug: "demo", tier: "T2", type: "service" }));
   const progressFile = path.join(feature, "progress.json");
   fs.writeFileSync(progressFile, JSON.stringify({ gates: { G2: { state: "approved" } } }));
   for (const id of ["00", "01", "02"]) fs.writeFileSync(path.join(feature, "tickets", `${id}.md`), `---\nid: "${id}"\ntitle: Ticket ${id}\ntouches: [module${id}]\nblocked_by: []\nunsafe_with: []\n---\n## Outcome\nBuild ${id}.\n`);
-  git(main, "add", "docs");
-  git(main, "commit", "-m", "plan");
-  git(main, "push", "origin", "main");
   const wt = (id) => path.join(dir, `repo.lane-${id}`);
   const dt = (cwd, ...args) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../dt.mjs"), ...args, "--no-fetch"], { cwd, env, encoding: "utf8" });
   const ok = (cwd, ...args) => { const r = dt(cwd, ...args); assert.equal(r.status, 0, r.stderr); return r; };

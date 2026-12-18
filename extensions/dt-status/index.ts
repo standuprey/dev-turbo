@@ -8,7 +8,11 @@ import { Box, Markdown, Text } from "@earendil-works/pi-tui";
 import { createModuleLoader } from "../dt-session/runtime.ts";
 
 const MESSAGE = "dt-status";
-const specLink = (file: string) => existsSync(file) ? `\n\n[Spec](<${pathToFileURL(file).href}>)` : "";
+// T2 roadmaps live in the repo's docs/direction.md; a legacy spec.md is the fallback.
+const planLink = (candidates: string[]) => {
+	const file = candidates.find(existsSync);
+	return file ? `\n\n[Plan](<${pathToFileURL(file).href}>)` : "";
+};
 
 export default async function (pi: ExtensionAPI) {
 	const load = createModuleLoader(import.meta.url);
@@ -50,7 +54,7 @@ export default async function (pi: ExtensionAPI) {
 				const project = restoreProject(branch, repo);
 				const scope = scopeProposal(branch, repo);
 				if (scope && !id) {
-					pi.sendMessage({ customType: MESSAGE, content: renderStatus(null, null, logic, { branch, scope }) + specLink(join(repo.featuresBase, scope.slug, "spec.md")), display: true, details: undefined });
+					pi.sendMessage({ customType: MESSAGE, content: renderStatus(null, null, logic, { branch, scope }) + planLink([join(repo.mainRoot || repo.root, "docs", "direction.md")]), display: true, details: undefined });
 					return;
 				}
 				if (!project) throw new Error(scope ? "Approve the plan before viewing its tickets here." : "The saved project does not match this repository. Select it with /dt-resume.");
@@ -67,7 +71,7 @@ export default async function (pi: ExtensionAPI) {
 					displayTicket(pi, project, ticket, ticketStatus(snapshot, ticket.id), renderTicketProgress(snapshot, ticket.id, repo.statusLabels), screenshots, screenshotExport);
 					return;
 				}
-				pi.sendMessage({ customType: MESSAGE, content: renderStatus(project, snapshot, logic, { branch, all }) + specLink(snapshot.p.spec), display: true, details: { slug: project.slug } });
+				pi.sendMessage({ customType: MESSAGE, content: renderStatus(project, snapshot, logic, { branch, all }) + planLink([snapshot.p.direction, snapshot.p.spec]), display: true, details: { slug: project.slug } });
 			} catch (e) {
 				ctx.ui.notify(`dt-status: ${e instanceof Error ? e.message : String(e)}`, "error");
 			}

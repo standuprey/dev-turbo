@@ -1,9 +1,11 @@
 /**
  * /dt-resume [slug] - pick a dev-turbo feature and see where it stands.
  *
- * Everything comes from the feature folder (feature.json, spec.md, tickets/, progress.json)
+ * Everything comes from the feature folder (feature.json, tickets/, progress.json; T2 roadmaps
+ * live in docs/direction.md and docs/history.md in the repo)
  * through `dt.mjs resume`; nothing depends on an earlier session. The brief is posted in the
- * transcript with next commands; no follow-up action picker is shown.
+ * transcript with no follow-up action picker. Only recorded next steps are reported; dev-turbo
+ * never infers a next command from the state.
  * Installed by dev-turbo's install.sh into ~/.pi/agent/extensions/.
  */
 import { readFile } from "node:fs/promises";
@@ -18,7 +20,7 @@ const DT = join(process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt"), "dt
 const MESSAGE = "dt-resume";
 
 type Feature = { slug: string; label: string };
-type Resume = { slug: string; next: string; suggested: string; brief: string; instructions: string };
+type Resume = { slug: string; next: string; brief: string; instructions: string };
 
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -26,7 +28,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export default async function (pi: ExtensionAPI) {
 	const load = createModuleLoader(import.meta.url);
 	const { ENTRY, restoreProject, sessionCommand, validSlug } = await load("./dt-session/state.mjs");
-	const { SCOPE, nextCommands, nextCommandText, namedText } = await load("./dt-session/gates.mjs");
+	const { SCOPE, namedText } = await load("./dt-session/gates.mjs");
 	pi.registerMessageRenderer(MESSAGE, (msg, { outputPad }, theme) => {
 		const box = new Box(outputPad, 1, (t) => theme.bg("customMessageBg", t));
 		box.addChild(new Markdown(String(msg.content), 0, 0, getMarkdownTheme()));
@@ -159,15 +161,7 @@ export default async function (pi: ExtensionAPI) {
 				ctx.ui.setStatus(MESSAGE, undefined);
 			}
 			r.next = sessionCommand(r.next, slug);
-			r.suggested = sessionCommand(r.suggested, slug);
-			let commandsText = "Unavailable: could not read the local workflow state.";
-			try {
-				const logic = await load(pathToFileURL(DT).href);
-				const repo = logic.resolveRepoAsync ? await logic.resolveRepoAsync(ctx.cwd) : logic.resolveRepo(ctx.cwd);
-				const snapshot = logic.readFeatureStatus(repo, slug);
-				commandsText = nextCommandText(nextCommands({ project: { slug, tier: snapshot.feature.tier }, snapshot, branch: ctx.sessionManager.getBranch() }, logic));
-			} catch { /* Report the snapshot gap without inventing a workflow transition. */ }
-			pi.sendMessage({ customType: MESSAGE, content: namedText(sessionCommand(r.brief, slug)) + "\n\n## Next commands\n" + commandsText, display: true, details: { slug } });
+			pi.sendMessage({ customType: MESSAGE, content: namedText(sessionCommand(r.brief, slug)), display: true, details: { slug } });
 		},
 	});
 }

@@ -13,7 +13,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	const dir = await mkdtemp(join(tmpdir(), "dt-approve-test-")), previous = process.env.DT_DIR;
 	process.env.DT_DIR = dir;
 	t.after(async () => { if (previous === undefined) delete process.env.DT_DIR; else process.env.DT_DIR = previous; await rm(dir, { recursive: true, force: true }); });
-	// The real CLI reads feature docs from the repository's docs/features.
+	// The real CLI reads feature docs from the shared features dir; this fake repo object stands in for it.
 	const repo = { key, featuresBase: join(dir, "docs", "features") };
 	execFileSync("git", ["init", "-q", dir]);
 	execFileSync("git", ["remote", "add", "origin", `https://github.com/${key}.git`], { cwd: dir });
@@ -36,7 +36,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 		events: { on(name, fn) { bus.set(name, fn); }, emit(name, value) { bus.get(name)?.(value); } },
 		appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
 		registerTool(tool) { tools.set(tool.name, tool); }, registerMessageRenderer() {},
-		registerCommand(name, definition) { if (name === "dt-close") close = definition; else if (name === "dt-check-merged") check = definition; else { assert.equal(name, "dt-approve"); command = definition; } },
+		registerCommand(name, definition) { if (name === "dt-close") close = definition; else if (name === "dt-check-merged") check = definition; else { assert.equal(name, "dt-approve-plan"); command = definition; } },
 		sendMessage(message) { messages.push(message); },
 		sendUserMessage(text, options) { starts.push({ text, options }); },
 		async exec(cmd, args) {
@@ -98,20 +98,20 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	await assert.rejects(proposal.execute("id", params, undefined, undefined, ctx), /ticket files/);
 	await mkdir(join(folder, "tickets"), { recursive: true });
 	await writeFile(join(folder, "tickets/00-skeleton.md"), '---\nid: "00"\ntitle: Skeleton\n---\n');
-	await assert.rejects(proposal.execute("id", params, undefined, undefined, ctx), /brief/);
+	await assert.rejects(proposal.execute("id", params, undefined, undefined, ctx), /roadmap|brief/);
 	await writeFile(spec, "Brief v1");
 	await proposal.execute("id", params, new AbortController().signal, undefined, ctx);
 	assert.equal(gateCalls.length, 0);
-	assert.deepEqual((await command.getArgumentCompletions("pl")).map((i) => i.value), ["plan"]);
-	confirmed = false; await command.handler("plan", ctx); assert.equal(gateCalls.length, 0);
-	confirmed = true; failGate = true; await command.handler("plan", ctx); assert.equal(gateCalls.length, 0);
+	assert.equal(command.getArgumentCompletions, undefined, "the new command takes no arguments");
+	confirmed = false; await command.handler("", ctx); assert.equal(gateCalls.length, 0);
+	confirmed = true; failGate = true; await command.handler("", ctx); assert.equal(gateCalls.length, 0);
 	assert.ok(entries.some((e) => e.customType === SCOPE && e.data));
 	failGate = false;
 	// Editing the plan while the dialog is open invalidates the confirmation.
 	ctx.ui.confirm = async () => { await writeFile(spec, "Brief v2"); return true; };
-	await command.handler("plan", ctx); assert.equal(gateCalls.length, 0);
+	await command.handler("", ctx); assert.equal(gateCalls.length, 0);
 	ctx.ui.confirm = async (title, body) => { confirmations.push({ title, body }); return confirmed; };
-	await command.handler("plan", ctx);
+	await command.handler("", ctx);
 	assert.equal(gateCalls.length, 1);
 	assert.equal(gateCalls[0][3], "0");
 	assert.equal(entries.filter((e) => e.customType === "dt-project").at(-1).data.slug, "demo");
@@ -119,26 +119,22 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	assert.ok(messages.at(-1).content.endsWith("- `/dt-lane`"));
 	const file = join(folder, "progress.json");
 	const read = async () => JSON.parse(await readFile(file, "utf8")), save = (p) => writeFile(file, JSON.stringify(p));
-	// A revised plan is approved with the same command; the old names still work.
+	// A revised plan is approved with the same command.
 	let p = await read(); p.gates.G2 = { state: "pending", note: "New building block" }; await save(p);
-	assert.deepEqual((await command.getArgumentCompletions("")).map((i) => i.value), ["plan"]);
-	await command.handler("slices", ctx);
+	await command.handler("", ctx);
 	assert.equal(gateCalls.at(-1)[3], "2");
 	assert.equal((await read()).gates.G2.state, "approved");
 	assert.ok(messages.at(-1).content.endsWith("- `/dt-lane`"));
 	const ticketGateCalls = gateCalls.length;
 	p = await read(); p.tickets["00"] = { status: "review", acceptance: { state: "pending" }, verification: "Tests and staging passed", prs: [{ number: 123, state: "open" }, { number: 456, state: "open" }] }; await save(p);
-	// /dt-approve no longer closes tickets; it points to /dt-check-merged.
-	for (const args of ["ticket 00", "00"]) {
-		await command.handler(args, ctx);
-		assert.match(notices.at(-1)[0], /\/dt-check-merged/);
-	}
+	// /dt-approve-plan only approves plans; arguments are rejected without touching gates.
+	await command.handler("00", ctx);
+	assert.match(notices.at(-1)[0], /Usage: \/dt-approve-plan/);
 	assert.equal(gateCalls.length, ticketGateCalls);
-	assert.deepEqual((await command.getArgumentCompletions("0")).map((i) => i.value), []);
 	// Re-approving a plan must not send already merged work back to code review.
 	p.tickets["00"].prs = [{ number: 123, state: "merged" }, { number: 456, state: "merged" }];
 	p.gates.G2 = { state: "pending" }; p.tickets["00"].acceptance = { state: "changes" }; p.next = "/dt-review 00"; await save(p);
-	await command.handler("plan", ctx);
+	await command.handler("", ctx);
 	assert.ok(messages.at(-1).content.endsWith("- `/dt-check-merged`"));
 	assert.equal((await read()).tickets["00"].status, "review");
 	assert.equal((await read()).tickets["00"].acceptance.state, "changes");
@@ -166,11 +162,13 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	assert.equal((await read()).tickets["01"].status, "review");
 	assert.match(messages.at(-1).content, /\| 00 \| Skeleton \| #123 merged, #456 merged \| \*\*closed\*\* \|/);
 	assert.match(messages.at(-1).content, /\| 01 \| Next \| #777 open \| waiting for merge \|/);
-	assert.ok(messages.at(-1).content.endsWith("- `/dt-review 01`"));
+	assert.ok(messages.at(-1).content.endsWith("not proof that staging or production checks passed."));
+	assert.doesNotMatch(messages.at(-1).content, /## Next commands|\/dt-review 01/);
 	openPrs.delete("777"); await check.handler("", ctx);
 	assert.equal((await read()).tickets["01"].status, "done");
 	assert.doesNotMatch(messages.at(-1).content, /drift/i);
-	assert.ok(messages.at(-1).content.endsWith("## Next commands\nNo next command."));
+	assert.ok(messages.at(-1).content.endsWith("not proof that staging or production checks passed."));
+	assert.doesNotMatch(messages.at(-1).content, /## Next commands/);
 	const afterDone = gateCalls.length; await check.handler("", ctx); assert.equal(gateCalls.length, afterDone);
 	assert.match(messages.at(-1).content, /No open tickets have saved PRs/);
 	// A PR opened outside `dt.mjs pr` (never recorded) is discovered from the saved
@@ -243,7 +241,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	assert.equal(pending.isError, false, pending.content);
 	assert.match(pending.content, /G2 pending recorded/);
 	assert.equal((await read()).gates.G2.state, "pending");
-	assert.equal((await read()).next, "/dt-approve plan");
+	assert.equal((await read()).next, "/dt-approve-plan");
 	assert.equal(starts.length, 0, "T2 and legacy revision approvals do not start implementation");
 	const runStart = async () => {
 		const start = starts.at(-1);
@@ -261,7 +259,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 		await proposal.execute("id", { ...params, slug, tier }, undefined, undefined, ctx);
 		const before = gateCalls.length, beforeStarts = starts.length, beforeConfirmations = confirmations.length;
 		confirmed = false;
-		await command.handler("plan", ctx);
+		await command.handler("", ctx);
 		assert.equal(starts.length, beforeStarts, "cancelled approval must not start work");
 		confirmed = true;
 		const confirm = ctx.ui.confirm, ticketFile = join(quickFolder, "tickets/00-fix.md");
@@ -269,11 +267,11 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 			await writeFile(ticketFile, '---\nid: "00"\ntitle: Updated fix\n---\n');
 			return confirm(title, body);
 		};
-		await command.handler("plan", ctx);
+		await command.handler("", ctx);
 		assert.equal(gateCalls.length, before, "a new proposal must hash its own files even with an existing project selected");
 		assert.equal(starts.length, beforeStarts);
 		ctx.ui.confirm = confirm;
-		await command.handler("plan", ctx);
+		await command.handler("", ctx);
 		assert.equal(gateCalls.length, before + 1);
 		assert.equal(entries.filter((e) => e.customType === "dt-project").at(-1).data.tier, tier);
 		assert.equal(starts.length, beforeStarts + 1);
@@ -302,18 +300,19 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 		await rm(join(folder, "tickets/05-part.md"));
 		await proposal.execute("id", { ...params, slug, tier: "T1" }, undefined, undefined, ctx);
 		const beforeStarts = starts.length;
-		await command.handler("plan", ctx);
+		await command.handler("", ctx);
 		assert.equal(entries.filter((e) => e.customType === "dt-project").at(-1).data.tier, "T1");
 		assert.equal(starts.length, beforeStarts, "T1 approval does not start a ticket");
 		assert.doesNotMatch(confirmations.at(-1).title, /start/);
-		assert.match(messages.at(-1).content, /## Next commands/);
+		assert.match(messages.at(-1).content, /## Approved: Plan/);
+		assert.doesNotMatch(messages.at(-1).content, /## Next commands/);
 	}
 	for (const outcome of ["cancel", "override", "failed-check", "changed-ticket"]) {
 		const slug = `quick-${outcome}`, folder = join(repo.featuresBase, slug), ticket = join(folder, "tickets/00.md");
 		await mkdir(join(folder, "tickets"), { recursive: true });
 		await writeFile(ticket, '---\nid: "00"\ntitle: Fix\n---\n');
 		await proposal.execute("id", { ...params, slug, tier: "T0" }, undefined, undefined, ctx);
-		await command.handler("plan", ctx);
+		await command.handler("", ctx);
 		startWarnings = ["Dirty checkout"];
 		confirmed = outcome !== "cancel";
 		failPreflight = outcome === "failed-check";

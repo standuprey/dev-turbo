@@ -5,18 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as logic from "../dt.mjs";
-import { nextCommands } from "../extensions/dt-session/gates.mjs";
 
 const script = path.resolve(import.meta.dirname, "../dt.mjs");
-const ticket = (id) => ({ id, title: id, touches: [id], blocked_by: [], unsafe_with: [] });
-test("ready work routes to next, not another agent's active ticket or saved lane handover", () => {
-  const tickets = [ticket("00"), ticket("01")];
-  const prog = logic.normalizeProgress({ gates: { G1: { state: "approved" }, G2: { state: "approved" } }, next: "/dt-lane f 00", tickets: { "00": { status: "in_progress", lane: "lane 2" } } });
-  const st = logic.deriveStatuses(tickets, prog);
-  const snapshot = { prog, tickets, st };
-  assert.equal(logic.suggestNext({ slug: "f", feature: {}, ...snapshot }), "/dt-lane f");
-  assert.deepEqual(nextCommands({ project: { slug: "f", tier: "T2" }, snapshot }, logic), ["/dt-lane"]);
-});
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dt-claims-"));
@@ -27,15 +17,15 @@ function fixture(t) {
   git(dir, "init", "--bare", "--initial-branch=main", remote);
   git(dir, "clone", remote, main);
   fs.mkdirSync(state);
-  const feature = path.join(main, "docs", "features", "f");
+  // Features live outside the repository; the repo only needs a pushed main branch.
+  git(main, "commit", "--allow-empty", "-m", "init");
+  git(main, "push", "origin", "main");
+  const featuresBase = JSON.parse(spawnSync(process.execPath, [script, "info", "--json"], { cwd: main, env, encoding: "utf8" }).stdout).featuresBase;
+  const feature = path.join(featuresBase, "f");
   fs.mkdirSync(path.join(feature, "tickets"), { recursive: true });
   fs.writeFileSync(path.join(feature, "feature.json"), JSON.stringify({ slug: "f", tier: "T2", type: "service" }));
   fs.writeFileSync(path.join(feature, "progress.json"), JSON.stringify({ gates: { G1: { state: "approved" }, G2: { state: "approved" } } }));
   for (const id of ["00", "01", "02"]) fs.writeFileSync(path.join(feature, "tickets", `${id}.md`), `---\nid: "${id}"\ntitle: Ticket ${id}\nkind: AFK\ntouches: [module${id}]\nblocked_by: []\nunsafe_with: []\n---\nbody\n`);
-  // Ticket files must be on the main branch before T2 worktrees start.
-  git(main, "add", "docs");
-  git(main, "commit", "-m", "plan");
-  git(main, "push", "origin", "main");
   const wt = (id) => path.join(dir, `repo.lane-${id}`);
   const dt = (cwd, ...args) => spawnSync(process.execPath, [script, ...args, "--no-fetch"], { cwd, env, encoding: "utf8" });
   const ok = (cwd, ...args) => { const r = dt(cwd, ...args); assert.equal(r.status, 0, r.stderr); return r.stdout; };
@@ -97,17 +87,16 @@ test("a leftover local branch from an interrupted in-place start resumes here", 
   assert.equal(f.progress().tickets["00"].claim.checkout, fs.realpathSync(f.main));
 });
 
-test("ticket files must be on the main branch first; uncommitted feature docs never count as changes", (t) => {
+test("feature folders live outside the repository: no commit to main is required, and working-tree changes still block starts", (t) => {
   const f = fixture(t);
-  const other = path.join(f.main, "docs", "features", "g");
+  const other = path.join(path.dirname(f.feature), "g");
   fs.cpSync(f.feature, other, { recursive: true });
-  const before = fs.readFileSync(path.join(other, "progress.json"), "utf8");
-  assert.match(f.dt(f.main, "next", "g", "--ticket", "00", "--owner", "a").stderr, /tickets are not on origin\/main yet: commit and push docs\/features\/g\/tickets first/);
-  assert.equal(fs.readFileSync(path.join(other, "progress.json"), "utf8"), before);
   fs.writeFileSync(path.join(f.main, "stray.txt"), "x");
-  assert.match(f.dt(f.main, "next", "f", "--ticket", "00", "--owner", "a").stderr, /not clean/);
+  assert.match(f.dt(f.main, "next", "g", "--ticket", "00", "--owner", "a").stderr, /not clean/);
   fs.rmSync(path.join(f.main, "stray.txt"));
-  f.ok(f.main, "next", "f", "--ticket", "00", "--owner", "a");
+  const out = f.ok(f.main, "next", "g", "--ticket", "00", "--owner", "a");
+  assert.match(out, /current checkout/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(other, "progress.json"), "utf8")).tickets["00"].claim.owner, "a");
 });
 
 test("claims persist, reject another session, fence stale saves, and allow explicit force", (t) => {
