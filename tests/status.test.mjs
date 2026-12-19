@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as logic from "../dt.mjs";
 import { renderStatus, renderTicketProgress } from "../extensions/dt-status/status.mjs";
+import { nextEpicHint } from "../dt.mjs";
 import { readTicketPreview, displayTicket, ticketStatus } from "../extensions/dt-session/ticket-preview.mjs";
 
 async function fixture(t, progress = {}) {
@@ -213,4 +214,24 @@ test("closed tickets are hidden by default; all and T0/T1 use the same table", a
 	assert.ok(all.includes("| 00 | Walking skeleton | done | not recorded |  |"));
 	const quick = renderStatus({ ...f.project, tier: "T1" }, logic.readFeatureStatus(f.repo, "demo"), logic);
 	assert.equal(quick, output);
+});
+
+test("status suggests the next epic when all tickets of the current epic are closed", async (t) => {
+	const f = await fixture(t, { tickets: { "00": { status: "done" }, "01": { status: "done" }, "02": { status: "done" } } });
+	const root = await mkdtemp(join(tmpdir(), "dt-status-epic-root-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await mkdir(join(root, "docs"), { recursive: true });
+	await writeFile(join(root, "docs", "direction.md"), "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n");
+	const snapshot = logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo");
+	const output = renderStatus(f.project, snapshot, logic);
+	assert.match(output, /next epic: 2 Second epic/);
+	// The last epic: the project is complete when nothing is left in the roadmap.
+	await writeFile(join(root, "docs", "direction.md"), "## 1. First epic\n\nOutcome: first.\n");
+	const last = renderStatus(f.project, logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo"), logic);
+	assert.match(last, /T2 project is complete/);
+	// A fresh epic with tickets still open never suggests the next one.
+	await writeFile(join(f.dir, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "in_progress" } } }));
+	const open = renderStatus(f.project, logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo"), logic);
+	assert.doesNotMatch(open, /next epic/);
+	assert.equal(nextEpicHint({ feature: { tier: "T1" }, epic: { n: 1 } }), "");
 });

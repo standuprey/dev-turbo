@@ -24,8 +24,6 @@ cp "$KIT"/README.md "$DT"/README.md
 cp "$KIT"/overlays/*.md "$DT"/overlays/
 cp "$KIT"/extensions/dt-resume.ts "$EXTENSIONS"/dt-resume.ts
 cp "$KIT"/extensions/dt-help.ts "$EXTENSIONS"/dt-help.ts
-mkdir -p "$EXTENSIONS/dt-autocomplete"
-cp "$KIT"/extensions/dt-autocomplete/index.ts "$KIT"/extensions/dt-autocomplete/completion.mjs "$EXTENSIONS/dt-autocomplete"/
 mkdir -p "$EXTENSIONS/dt-session"
 cp "$KIT"/extensions/dt-session/index.ts "$KIT"/extensions/dt-session/branch.mjs "$KIT"/extensions/dt-session/state.mjs "$KIT"/extensions/dt-session/lane-picker.mjs "$KIT"/extensions/dt-session/dependency-stack.mjs "$KIT"/extensions/dt-session/ticket-preview.mjs "$KIT"/extensions/dt-session/ticket-screenshots.mjs "$KIT"/extensions/dt-session/footer.mjs "$KIT"/extensions/dt-session/gates.mjs "$KIT"/extensions/dt-session/approval-guard.mjs "$KIT"/extensions/dt-session/runtime.ts "$KIT"/extensions/dt-session/exec-json.mjs "$EXTENSIONS/dt-session"/
 mkdir -p "$EXTENSIONS/dt-status"
@@ -39,6 +37,6 @@ if [ ! -f "$DT/config.json" ]; then
   echo "created $DT/config.json - set each repository's checks command"
 fi
 node "$DT/dt.mjs" selftest
-echo "installed $(ls "$KIT"/prompts/dt-*.md | wc -l | tr -d ' ') prompts -> $PROMPTS; dt.mjs + docs + overlays -> $DT; help + status + slice-plan + approve + resume + session + autocomplete -> $EXTENSIONS"
+echo "installed $(ls "$KIT"/prompts/dt-*.md | wc -l | tr -d ' ') prompts -> $PROMPTS; dt.mjs + docs + overlays -> $DT; help + status + slice-plan + approve + resume + session -> $EXTENSIONS"
 command -v gh >/dev/null || echo "note: gh is not installed; PRs and review comments will not work"
 echo "now: /reload in pi, then /dt-help for the flow, /dt-start <task> to start, or /dt-resume to pick up a feature"

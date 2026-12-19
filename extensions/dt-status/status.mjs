@@ -132,5 +132,7 @@ export function renderStatus(project, snapshot, logic, context = {}) {
 		lines.push(`| ${cell(id)} | Missing ticket file | state gap | | ${bullets([prog.tickets[id].branch ? "Branch: " + text(prog.tickets[id].branch) : "", "Not counted: ticket file missing"])} |`);
 	}
 	const rows = lines.slice(2).sort((a, b) => Number(a.split("|")[1]) - Number(b.split("|")[1]));
-	return [...lines.slice(0, 2), ...rows].join("\n");
+	const hint = logic?.nextEpicHint ? logic.nextEpicHint(snapshot) : "";
+	const board = [...lines.slice(0, 2), ...rows].join("\n");
+	return hint ? `${board}\n\n${hint}` : board;
 }

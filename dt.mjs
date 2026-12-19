@@ -221,7 +221,7 @@ function epicInfo(p) {
   try { text = fs.readFileSync(p.direction, "utf8"); } catch { return null; }
   const entries = [...text.matchAll(/^##\s+(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: +m[1], title: m[2].trim() }));
   const current = entries[0];
-  return current ? { n: current.n, title: current.title, remaining: entries.length } : { remaining: 0 };
+  return current ? { n: current.n, title: current.title, remaining: entries.length, next: entries[1] ? { n: entries[1].n, title: entries[1].title } : null } : { remaining: 0 };
 }
 function mustFeature(ctx, slug) {
   const p = P(ctx, slug);
@@ -352,6 +352,8 @@ export function forceCloseTicket(ctx, slug, id, reason) {
     prog.next = "";
   });
   notifyFeaturesWrite(ctx, slug, `dt: close ${slug} ticket ${ticket.id}`);
+  // The last closed ticket of the current epic closes the epic automatically, exactly like gate 3 approval.
+  maybeCloseEpic(ctx, slug, readJson(P(ctx, slug).feature).tier || "T2", prog);
   return prog;
 }
 
@@ -552,6 +554,24 @@ export function phaseOf(prog, { tickets, st }) {
   if (g !== "approved") return `planning${g === "pending" ? ": plan approval pending" : g === "changes" ? ": plan changes requested" : ""}`;
   if (tickets.length && tickets.every((t) => st[t.id].status === "done")) return "done";
   return "build";
+}
+
+// Suggests the next epic to start when the current one is finished (T2 only); "" while open.
+// Works from a collect/readFeatureStatus snapshot. An all-done but not yet archived epic names
+// the next roadmap entry; an already archived epic (fresh tickets dir, no open tickets) names the
+// current roadmap entry, which is the next epic to start.
+export function nextEpicHint(d) {
+  const { feature, epic, tickets = [], st = {}, prog = {} } = d;
+  if (feature?.tier !== "T2" || !epic) return "";
+  if (tickets.length) {
+    if (tickets.some((t) => st[t.id]?.status !== "done")) return "";
+    return epic.next
+      ? `all tickets done — next epic: ${epic.next.n} ${epic.next.title} — start it from docs/direction.md`
+      : "all tickets done — no future epics left in docs/direction.md: the T2 project is complete";
+  }
+  // No open tickets: the epic just closed, so the roadmap's first entry is the next epic to start.
+  if (!epic.n) return "the T2 project is complete — no future epics left in docs/direction.md";
+  return `next epic: ${epic.n} ${epic.title} — write its tickets and start it`;
 }
 
 export function ago(s, nowMs = Date.now()) {
@@ -828,9 +848,12 @@ function cmdStatus(ctx, slug) {
   const d = collect(ctx, slug, { gh: !flag("--no-gh") });
   const { laneOf } = laneInfo(ctx, slug);
   const unsafe = pairs(d.tickets);
-  console.log([`${slug}: ${d.phase} · ${gateLine(d.prog)}`, "", d.tickets.length ? kanbanTable(d.tickets, d.st, laneOf) : "no tickets yet", "",
+  const lines = [`${slug}: ${d.phase} · ${gateLine(d.prog)}`, "", d.tickets.length ? kanbanTable(d.tickets, d.st, laneOf) : "no tickets yet", "",
     ...(d.tickets.length ? ["```mermaid", dagMermaid(d.tickets, d.st), "```", ""] : []),
-    `pairs that must not run together: ${unsafe.length ? "\n  " + unsafe.join("\n  ") : "none"}`].join("\n"));
+    `pairs that must not run together: ${unsafe.length ? "\n  " + unsafe.join("\n  ") : "none"}`];
+  const hint = nextEpicHint(d);
+  if (hint) lines.push(hint);
+  console.log(lines.join("\n"));
 }
 
 function ticketState(e) {

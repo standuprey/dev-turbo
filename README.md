@@ -2,7 +2,7 @@
 
 This version works in any GitHub repository: T1/T2 tickets run directly in the current checkout when it is free, or in their own worktrees otherwise, and open ready PRs. The Atoms version, with fixed lane clones and Jira, lives in `~/code/dev-turbo-atoms`; install only one of them in a Pi instance.
 
-Prompt templates, one zero-dependency script and extensions for help, read-only status, resume, a selected session project and local argument autocomplete. Files are the memory; you hold the approvals.
+Prompt templates, one zero-dependency script and extensions for help, read-only status, resume and a selected session project. Files are the memory; you hold the approvals.
 
 ## Flow
 
@@ -81,7 +81,7 @@ See [workflow.md](workflow.md) for the detailed map.
 | `/dt-approve-plan` | Approve a new plan (creates and selects the project), and start ticket 00 for T0 with the same confirmation. Also honors legacy pending plan gates without starting work. |
 | `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
-| `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. |
+| `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. Closing the last ticket of the current epic closes it (see the T2 epic loop). |
 | `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
 | `/dt-staging-test [id]` | Generate a staging test script and runbook for a ticket PR, wait for your review, run it, then record passed checks in the PR. |
 | `/dt-revise [change]` | Optionally request a plan edit, or without arguments audit plan/ticket coverage in both directions. |
@@ -94,7 +94,7 @@ See [workflow.md](workflow.md) for the detailed map.
 
 A T2 project is a sequence of T1-sized epics. The current epic is the first entry of `docs/direction.md` (the in-repo roadmap); its tickets live in the project folder and run exactly like T1 tickets: parallel worktrees, one PR per ticket, closed after merge. When an implementation approach needs investigation, create a bounded spike with a question, experiment, effort limit and reviewed findings; dependent tickets wait for it. Within the current epic, **repeat for each ready ticket**; shared `touches` and `unsafe_with` pairs warn before concurrent work and require an explicit override.
 
-When every ticket of the current epic is done, it closes automatically: dev-turbo appends a generated `docs/history.md` section (the closed-epic decision trace), prunes the built entry from `docs/direction.md`, archives the epic's tickets and progress under the feature folder, and checks whether the repo README mentions what shipped. The agent then commits the roadmap edits, updates the README when it is flagged and writes the next epic's tickets under the same plan approval. The project is complete when the roadmap has no entries left.
+When every ticket of the current epic is done — the last merge-based close or a `/dt-close` on the last open ticket — it closes automatically: dev-turbo appends a generated `docs/history.md` section (the closed-epic decision trace), prunes the built entry from `docs/direction.md`, archives the epic's tickets and progress under the feature folder, and checks whether the repo README mentions what shipped. The agent then commits the roadmap edits, updates the README when it is flagged and writes the next epic's tickets under the same plan approval. `/dt-status` suggests the next epic whenever the current one is finished, and points at `docs/direction.md` when only one epic remains. The project is complete when the roadmap has no entries left.
 
 ```text
 ┌──────┐    ┌───────────────┐    ┌────────────┐    ┌────────────┐    ┌─────┐
@@ -208,7 +208,7 @@ dt.mjs pr <slug> <ID> --body-file F       open and record the PR, ready for revi
 dt.mjs comment --body-file F              manually post a PR comment (not used by /dt-review)
 dt.mjs selftest                           test the pure logic
 ```
-`-h` and `--help` work at every command level, including `config set` and `config set checks`, without requiring a Git repository or running workflow actions. Running `dt.mjs` without arguments shows the top-level help. Run `node --test tests/*.test.mjs` for the CLI, session-state, footer and autocomplete tests. To include the optional Pi-runtime integration test, set `PI_PACKAGE_DIR` to the installed `@earendil-works/pi-coding-agent` package directory.
+`-h` and `--help` work at every command level, including `config set` and `config set checks`, without requiring a Git repository or running workflow actions. Running `dt.mjs` without arguments shows the top-level help. Run `node --test tests/*.test.mjs` for the CLI, session-state and footer tests. To include the optional Pi-runtime integration test, set `PI_PACKAGE_DIR` to the installed `@earendil-works/pi-coding-agent` package directory.
 
 `--dry-run` prints the git/gh commands instead of running them, without claiming a ticket. Rules it enforces: checkout ownership, `blocked_by` done, no shared `touches`, no `unsafe_with` pair, T1/T2 lanes only from the main checkout; T0 tickets stay on the current branch, with no Git changes or clean-tree check. Feature folders live outside the repository at `~/.pi/agent/dt/features/<repo-key>/` and never count as uncommitted changes; a leftover in-repo `docs/features/` is ignored the same way.
 
@@ -216,7 +216,7 @@ Tickets no longer save a `lane` field. Active ownership lives in `claim.checkout
 
 ## Install
 ```
-./install.sh                 prompts → ~/.pi/agent/prompts, dt.mjs + AGENTS.md + README.md + overlays → ~/.pi/agent/dt, help + status + approve + resume + session + autocomplete → ~/.pi/agent/extensions, config.json if missing, selftest
+./install.sh                 prompts → ~/.pi/agent/prompts, dt.mjs + AGENTS.md + README.md + overlays → ~/.pi/agent/dt, help + status + approve + resume + session → ~/.pi/agent/extensions, config.json if missing, selftest
 ./uninstall.sh               removes prompts, dt.mjs, installed docs, overlays, the extensions; keeps config.json and features/
 ./uninstall.sh --purge       also removes config.json and features/ (asks first)
 ```
@@ -233,7 +233,6 @@ Keep PRs short: a few plain change bullets under `## Description`, then `## Test
 ## Day to day
 - `/dt-help` displays the workflow guide directly, without a model call, repository lookup or state changes.
 - `/dt-resume` opens a feature picker. In the terminal, Ctrl+D deletes the highlighted feature after a confirmation dialog. Deletion removes its saved folder, including tickets and progress, but leaves branches, worktrees, PRs and issues untouched. Features with claimed tickets cannot be deleted; deleting the selected feature clears the session selection.
-- `/dt-resume ` autocompletes feature slugs. After selection, `/dt-lane ` and `/dt-status ` suggest that project's ticket IDs; `/dt-status ` also suggests saved branch names, `lane` and `all`; `/dt-review ` suggests its ticket IDs and `autofix` after a target. Suggestions use local files only, with a two-second feature-list cache; no GitHub refresh or state writes.
 - New session: open pi in the repository (or a lane) and run `/dt-resume`. Pick a feature; it posts a short brief (phase, gates, board, in-flight tickets with PRs, verification, todo, recorded next step) without a follow-up picker. Only recorded next steps are reported: dev-turbo never infers a next command from the state.
 - Run `/dt-lane` from the main checkout and choose a ready ticket. After selection, it creates `../<repo>.lane-<id>` and tells you to open pi there; run `/dt-lane <id>` there to resume. Feature folders and `progress.json` live outside the repo at `~/.pi/agent/dt/features/<repo-key>/<slug>/`, shared by every checkout and lane.
 - `/dt-status` and `/dt-status all` output only one table, sorted by ascending ticket ID: ticket, state, verification and notes. Closed tickets are hidden by default and included with `all`. Notes contain at most three short bullets, with the saved branch first when present, then blockers and the most useful remaining context. Other notes are shortened to 100 characters; full saved progress remains available with `/dt-status <id>`. Ready tickets show `🟢 ready`, with only the State cell colored light green using the theme’s success color. Saved output has no terminal color codes. An empty result shows only the table headers. Branch names come from saved progress, without GitHub lookups or guessing. `/dt-status <branch>` shows the full ticket and saved progress whose saved branch matches exactly, including closed tickets. It stays within the selected project; missing or ambiguous branch matches report an error. Ticket IDs, `lane` and `all` keep their existing meanings. `/dt-status <id>` shows one full ticket, followed by readable saved progress from `progress.json`, including claims, branch, verification, todos, blockers, PRs, issues and acceptance. Empty fields are omitted. It explicitly reports when no progress is saved for that ticket. It does not call the model, start work, refresh remote facts or write project state. `/dt-status lane` shows the same full ticket and saved progress for the current checkout, resolving the selected project’s saved or standard ticket branch (including legacy quick branches; a T0 project always resolves to ticket 00), then saved claim/worktree paths. Missing or ambiguous lane matches report an error instead of choosing a ticket. It requires a selected project; it never selects a project from a branch or the only feature. Use `/dt-resume` to select or switch projects.

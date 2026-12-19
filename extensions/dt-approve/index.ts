@@ -127,10 +127,17 @@ export default async function (pi: ExtensionAPI) {
 				if (currentCtx?.sessionManager.getSessionId() !== session || JSON.stringify(restoreProject(ctx.sessionManager.getBranch(), repo)) !== JSON.stringify(project)) throw new Error("Session or project changed. Run /dt-close again.");
 				if (!project || !snapshot) throw new Error("No dev-turbo project selected. Run /dt-resume [slug].");
 				logic.forceCloseTicket(repo, project.slug, id, reason);
+				// The last closed ticket finishes the current epic: say so and point at the next one.
+				let hintLine = "";
+				if (project.tier === "T2") {
+					const fresh = await view(ctx);
+					const hint = logic.nextEpicHint?.(fresh.snapshot) || "";
+					if (hint) hintLine = `\n\n${hint[0].toUpperCase()}${hint.slice(1)}.`;
+				}
 				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "close", ticket: id },
 					content: `Force closed ticket ${id}: ${reason.replace(/[\\`*_\[\]<>]/g, "\\$&")}
 
-Claim released; files, branches, PRs and issues retained. No merge or test checks ran; dependent tickets may now start. Other agents are not stopped.` });
+Claim released; files, branches, PRs and issues retained. No merge or test checks ran; dependent tickets may now start. Other agents are not stopped.${hintLine}` });
 			} catch (e) { ctx.ui.notify(`dt-close: ${e instanceof Error ? e.message : String(e)}`, "error"); }
 			finally { busy = false; }
 		},
