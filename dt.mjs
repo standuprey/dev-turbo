@@ -338,14 +338,14 @@ function updateProgress(ctx, slug, mutate, { touch = true } = {}) {
   });
 }
 
-/** Closes active local work without merge checks or deleting checkout or remote records. */
+/** Closes any existing ticket, started or not, without merge checks or deleting checkout or remote records. */
 export function forceCloseTicket(ctx, slug, id, reason) {
   if (typeof reason !== "string" || !reason.trim()) fail("/dt-close needs a reason");
   reason = checkText("reason", reason.trim());
   const ticket = findTicket(loadTickets(ctx, slug), id);
   const prog = updateProgress(ctx, slug, (prog) => {
     const saved = ticketOf(prog, ticket.id);
-    if (!["in_progress", "review"].includes(saved.status)) fail(`ticket ${ticket.id} is ${saved.status}; only active tickets can be force closed`);
+    if (saved.status === "done") fail(`ticket ${ticket.id} is already closed`);
     const at = now();
     Object.assign(saved, { status: "done", claim: null, next: "", updated: at,
       acceptance: { state: "approved", forced: true, at, note: reason } });

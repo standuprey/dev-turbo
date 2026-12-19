@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forceCloseTicket, readFeatureStatus } from "../dt.mjs";
 
-test("force closure releases only the active ticket and preserves unfinished work and remote records", async (t) => {
+test("force closure closes any ticket, started or not, and preserves unfinished work and remote records", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "dt-close-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const ctx = { featuresBase: base }, folder = join(base, "demo"), file = join(folder, "progress.json");
@@ -21,7 +21,7 @@ test("force closure releases only the active ticket and preserves unfinished wor
   } };
   await writeFile(file, JSON.stringify(original));
   const unchanged = await readFile(file, "utf8");
-  for (const [id, reason] of [["00", ""], ["00", "  "], ["00", "x".repeat(401)], ["99", "Cancelled"], ["01", "Cancelled"]]) {
+  for (const [id, reason] of [["00", ""], ["00", "  "], ["00", "x".repeat(401)], ["99", "Cancelled"], ["01", ""]]) {
     assert.throws(() => forceCloseTicket(ctx, "demo", id, reason));
     assert.equal(await readFile(file, "utf8"), unchanged);
   }
@@ -39,10 +39,16 @@ test("force closure releases only the active ticket and preserves unfinished wor
   assert.equal(readFeatureStatus(ctx, "demo").st["01"].blocked, false);
   assert.match(await readFile(join(folder, "tickets", "00.md"), "utf8"), /First/);
   const done = await readFile(file, "utf8");
-  assert.throws(() => forceCloseTicket(ctx, "demo", "00", "Again"), /only active tickets/);
+  assert.throws(() => forceCloseTicket(ctx, "demo", "00", "Again"), /already closed/);
   assert.equal(await readFile(file, "utf8"), done);
   progress.tickets["00"].status = "review";
   await writeFile(file, JSON.stringify(progress));
   forceCloseTicket(ctx, "demo", "00", "Stop review");
   assert.equal(JSON.parse(await readFile(file, "utf8")).tickets["00"].status, "done");
+  // A ticket that was never started can be force closed too; its claim is released.
+  forceCloseTicket(ctx, "demo", "01", "Dropped");
+  const dropped = JSON.parse(await readFile(file, "utf8")).tickets["01"];
+  assert.equal(dropped.status, "done");
+  assert.equal(dropped.claim, undefined);
+  assert.deepEqual(dropped.acceptance, { state: "approved", forced: true, at: dropped.updated, note: "Dropped" });
 });

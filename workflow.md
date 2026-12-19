@@ -45,7 +45,7 @@ Code review is not a gate: `/dt-review` reads code, suggests actionable improvem
 
 ## Force closure
 
-`/dt-close <ticket> <reason>` immediately marks the specified ticket (local ID, e.g. `00`) in the selected project done when it is in progress or review, releases its claim and records the reason as forced closure. No merge or test checks run; unfinished work and verification are retained, along with files, branches, worktrees, PRs and issues. Dependent tickets may now start, but other agents are not stopped. Works from any checkout, not just the ticket’s lane. A missing ticket or reason, invalid or unknown ticket ID, inactive ticket or running task leaves progress unchanged.
+`/dt-close <ticket> <reason>` immediately marks the specified ticket (local ID, e.g. `00`) in the selected project done whatever its state, so it closes unstarted tickets too; it releases its claim and records the reason as forced closure. No merge or test checks run; unfinished work and verification are retained, along with files, branches, worktrees, PRs and issues. Dependent tickets may now start, but other agents are not stopped. Works from any checkout, not just the ticket’s lane. A missing ticket or reason, invalid or unknown ticket ID, already closed ticket or running task leaves progress unchanged.
 
 ## Revising the plan
 

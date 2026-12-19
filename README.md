@@ -64,7 +64,7 @@ Move forward with a `/dt-*` command. Chat is for questions and adjustments; a ch
 ### Any time
 
 - `/dt-revise [change]`: revise the plan or scope; without a change, it checks that the plan and tickets cover each other
-- `/dt-close <ticket> <reason>`: force close an in-progress or review ticket without merge or test checks; it keeps the code, branch and PRs, and unblocks dependent tickets
+- `/dt-close <ticket> <reason>`: force close any ticket, started or not, without merge or test checks; it keeps the code, branch and PRs, and unblocks dependent tickets
 - `/dt-help`: show this guide
 - `/dt-status`: show a table of open tickets, with a link to the plan (the T2 roadmap) when there is one; `/dt-status all` includes closed tickets
 - `/dt-status <id>`: show the ticket's description and saved status, with a link to a folder of its reference screenshots, if any; `lane` or a branch name also select a ticket
@@ -81,7 +81,7 @@ See [workflow.md](workflow.md) for the detailed map.
 | `/dt-approve-plan` | Approve a new plan (creates and selects the project), and start ticket 00 for T0 with the same confirmation. Also honors legacy pending plan gates without starting work. |
 | `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
-| `/dt-close <ticket> <reason>` | Force close an in-progress or review ticket without merge or test checks. Keeps code, branch and PRs; releases its claim. |
+| `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. |
 | `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
 | `/dt-staging-test [id]` | Generate a staging test script and runbook for a ticket PR, wait for your review, run it, then record passed checks in the PR. |
 | `/dt-revise [change]` | Optionally request a plan edit, or without arguments audit plan/ticket coverage in both directions. |
@@ -181,7 +181,7 @@ Save short verification results, useful links and remaining checks in `progress.
 
 Merging a ticket's PRs is your decision; `/dt-check-merged` only records it. It checks every saved PR of each open ticket live on GitHub, reports the states in one table, and closes each ticket whose PRs are all merged. Tickets with an open, closed-unmerged or unreadable PR stay open. It needs no confirmation, and closure is not proof that staging or production checks passed.
 
-Neither command merges a PR. Only plan approval for a new T0 project starts implementation. `/dt-close <ticket> <reason>` closes an active ticket without checking merges or tests.
+Neither command merges a PR. Only plan approval for a new T0 project starts implementation. `/dt-close <ticket> <reason>` closes any ticket, started or not, without checking merges or tests.
 
 ## Examples
 

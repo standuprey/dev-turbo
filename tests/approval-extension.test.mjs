@@ -205,7 +205,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	}
 	await close.handler("99 Stop", ctx); assert.match(notices.at(-1)[0], /no ticket 99/);
 	assert.equal(await readFile(file, "utf8"), activeBeforeClose);
-	await close.handler("01 Stop", ctx); assert.match(notices.at(-1)[0], /only active tickets/);
+	await close.handler("01 Stop", ctx); assert.match(notices.at(-1)[0], /already closed/);
 	assert.equal(await readFile(file, "utf8"), activeBeforeClose);
 	ctx.isIdle = () => false; await close.handler("00 Stop", ctx); ctx.isIdle = () => true;
 	assert.match(notices.at(-1)[0], /Finish or stop/);

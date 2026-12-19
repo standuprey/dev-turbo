@@ -113,7 +113,7 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("dt-close", {
-		description: "Force close an active ticket: /dt-close <ticket> <reason>",
+		description: "Force close any ticket, started or not: /dt-close <ticket> <reason>",
 		handler: async (args, ctx) => {
 			currentCtx = ctx;
 			const match = args.trim().match(/^(\d{1,2})\s+(\S[\s\S]*)$/);
