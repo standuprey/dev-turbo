@@ -24,8 +24,9 @@ export default async function (pi: ExtensionAPI) {
 	const dt = join(process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt"), "dt.mjs");
 	pi.registerMessageRenderer(MESSAGE, (msg, { outputPad }, theme) => {
 		const box = new Box(outputPad, 1, (t) => theme.bg("customMessageBg", t));
-		// Color only the State cell; leave saved content and other cells unstyled.
-		const content = String(msg.content).replace(/^(\|(?:\\.|[^|\r\n])*\|(?:\\.|[^|\r\n])*\|[ \t]*)(🟢 ready)([ \t]*\|)/gm,
+		// Color the finished-epic checkmark and the ready State cell; leave saved content unstyled.
+		const content = String(msg.content).replace(/^✅/gm, (check) => theme.fg("success", check))
+			.replace(/^(\|(?:\\.|[^|\r\n])*\|(?:\\.|[^|\r\n])*\|[ \t]*)(🟢 ready)([ \t]*\|)/gm,
 			(_match, before, status, after) => before + theme.fg("success", status) + after);
 		box.addChild(new Markdown(content, 0, 0, getMarkdownTheme()));
 		return box;

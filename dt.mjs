@@ -1320,6 +1320,28 @@ function cmdEpicClose(ctx, slug) {
   console.log(info?.n ? `next epic: ${info.n} ${info.title} — write its tickets in ${p.tickets} (T1 format), commit any docs edits` : "project complete: no future epics left in docs/direction.md");
 }
 
+// /dt-next-epic: the manual trigger for a finished epic. Closes the current epic when every ticket
+// is done (the same archive as the automatic last-ticket close) and reports the next one.
+// Epics already closed (or past the last one) are reported as-is without re-archiving.
+// Returns { closed, next, complete } for the caller: closed is the archived epic (or null).
+export function nextEpic(ctx, slug) {
+  const p = mustFeature(ctx, slug);
+  const tier = readJson(p.feature).tier || "T2";
+  if (tier !== "T2") fail("next-epic applies to T2 projects only");
+  const before = epicInfo(p);
+  if (!before) fail(`no ${p.direction}: write the future epics there (## <n>. <title>) and commit the file`);
+  if (!before.n) fail("no future epics in docs/direction.md: the T2 project is already complete");
+  const prog = loadProgress(ctx, slug);
+  const tickets = loadTickets(ctx, slug);
+  const open = tickets.filter((t) => prog.tickets[t.id]?.status !== "done");
+  if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
+  if (DRY) return { closed: null, next: { n: before.n, title: before.title }, complete: false };
+  maybeCloseEpic(ctx, slug, tier, prog); // archives only when tickets exist, are all done and not already archived
+  const after = epicInfo(p);
+  const closed = tickets.length > 0 && after?.n !== before.n && before.n ? { n: before.n, title: before.title } : null;
+  return { closed, next: after?.n ? { n: after.n, title: after.title } : null, complete: !after?.n };
+}
+
 // A T0 task is a single local ticket, so its title stands alone; T1/T2 titles name the feature and ticket.
 export const ticketPrTitle = (slug, t, tier = "T2") => tier === "T0" ? t.title : `${slug} ${t.id}: ${t.title}`;
 

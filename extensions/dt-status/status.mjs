@@ -133,6 +133,7 @@ export function renderStatus(project, snapshot, logic, context = {}) {
 	}
 	const rows = lines.slice(2).sort((a, b) => Number(a.split("|")[1]) - Number(b.split("|")[1]));
 	const hint = logic?.nextEpicHint ? logic.nextEpicHint(snapshot) : "";
-	const board = [...lines.slice(0, 2), ...rows].join("\n");
-	return hint ? `${board}\n\n${hint}` : board;
+	// A finished epic needs no board: replace the empty table with a green checkmark line.
+	if (hint) return `✅ ${hint[0].toUpperCase()}${hint.slice(1)}`;
+	return [...lines.slice(0, 2), ...rows].join("\n");
 }

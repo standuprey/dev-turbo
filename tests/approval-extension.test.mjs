@@ -19,7 +19,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	execFileSync("git", ["remote", "add", "origin", `https://github.com/${key}.git`], { cwd: dir });
 	execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: dir });
 	await writeFile(join(dir, "config.json"), JSON.stringify({ defaults: {} }));
-	await writeFile(join(dir, "dt.mjs"), `export { readFeatureStatus, forceCloseTicket, pickReady } from ${JSON.stringify(new URL("../dt.mjs", import.meta.url).href)};\nexport const resolveRepo = () => ({ ...${JSON.stringify(repo)}, root: "/repo" });\n`);
+	await writeFile(join(dir, "dt.mjs"), `export { readFeatureStatus, forceCloseTicket, pickReady, nextEpic } from ${JSON.stringify(new URL("../dt.mjs", import.meta.url).href)};\nexport const resolveRepo = () => ({ ...${JSON.stringify(repo)}, root: "/repo" });\n`);
 	const require = createRequire(join(pkg, "package.json")), { createJiti } = require("jiti");
 	// Match Pi's legacy pi-ai import mapping, which also exposes TypeBox.
 	const ai = join(dir, "pi-ai.mjs");
@@ -29,14 +29,14 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	const approve = await jiti.import(join(import.meta.dirname, "../extensions/dt-approve/index.ts"), { default: true });
 	const entries = [], notices = [], messages = [], gateCalls = [], starts = [], preflights = [], confirmations = [], handlers = new Map(), bus = new Map(), tools = new Map();
 	let startWarnings = [], failPreflight = false;
-	let command, check, close, confirmed = true, failGate = false, ticketPr = "OPEN", failPr = false, blockedSecond = false;
+	let command, check, close, nextEpicCmd, confirmed = true, failGate = false, ticketPr = "OPEN", failPr = false, blockedSecond = false;
 	const prChecks = [], openPrs = new Set(), listedPrs = new Map();
 	const pi = {
 		on(name, fn) { const list = handlers.get(name) || []; list.push(fn); handlers.set(name, list); },
 		events: { on(name, fn) { bus.set(name, fn); }, emit(name, value) { bus.get(name)?.(value); } },
 		appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
 		registerTool(tool) { tools.set(tool.name, tool); }, registerMessageRenderer() {},
-		registerCommand(name, definition) { if (name === "dt-close") close = definition; else if (name === "dt-check-merged") check = definition; else { assert.equal(name, "dt-approve-plan"); command = definition; } },
+		registerCommand(name, definition) { if (name === "dt-close") close = definition; else if (name === "dt-check-merged") check = definition; else if (name === "dt-next-epic") nextEpicCmd = definition; else { assert.equal(name, "dt-approve-plan"); command = definition; } },
 		sendMessage(message) { messages.push(message); },
 		sendUserMessage(text, options) { starts.push({ text, options }); },
 		async exec(cmd, args) {

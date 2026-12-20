@@ -143,6 +143,29 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 		},
 	});
 
+	pi.registerCommand("dt-next-epic", {
+		description: "Close the finished current epic and report the next one: /dt-next-epic",
+		handler: async (args, ctx) => {
+			currentCtx = ctx;
+			if (args.trim()) { ctx.ui.notify("Usage: /dt-next-epic", "warning"); return; }
+			if (busy || !ctx.isIdle()) { ctx.ui.notify("Finish or stop the current task before closing an epic.", "warning"); return; }
+			busy = true;
+			try {
+				const { logic, repo, project, snapshot } = await view(ctx);
+				if (!project || !snapshot) throw new Error("No dev-turbo project selected. Run /dt-resume [slug].");
+				if (project.tier !== "T2") throw new Error("Epics apply to T2 projects only.");
+				const result = logic.nextEpic(repo, project.slug);
+				const closed = result.closed ? `Closed epic ${result.closed.n} ${result.closed.title} and archived it: history appended, roadmap pruned, docs to commit.\n\n` : "";
+				const next = result.next
+					? `Next epic: ${result.next.n} ${result.next.title} — write its tickets and start it.`
+					: "No future epics left in docs/direction.md: the T2 project is complete.";
+				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "next-epic" },
+					content: `## Next epic\n\n${closed}${next}` });
+			} catch (e) { ctx.ui.notify(`dt-next-epic: ${e instanceof Error ? e.message : String(e)}`, "error"); }
+			finally { busy = false; }
+		},
+	});
+
 	// Merging a PR is the human decision; this command only records it after checking GitHub.
 	const prRef = (saved: { number?: number; url?: string }, repoKey: string) => {
 		const url = String(saved.url || "").match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)$/);

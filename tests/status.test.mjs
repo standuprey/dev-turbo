@@ -223,15 +223,20 @@ test("status suggests the next epic when all tickets of the current epic are clo
 	await mkdir(join(root, "docs"), { recursive: true });
 	await writeFile(join(root, "docs", "direction.md"), "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n");
 	const snapshot = logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo");
+	// A finished epic drops the empty table for a green checkmark line naming the next epic.
 	const output = renderStatus(f.project, snapshot, logic);
+	assert.ok(output.startsWith("✅ "));
+	assert.doesNotMatch(output, /\| ID \| Ticket/);
 	assert.match(output, /next epic: 2 Second epic/);
 	// The last epic: the project is complete when nothing is left in the roadmap.
 	await writeFile(join(root, "docs", "direction.md"), "## 1. First epic\n\nOutcome: first.\n");
 	const last = renderStatus(f.project, logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo"), logic);
+	assert.ok(last.startsWith("✅ "));
 	assert.match(last, /T2 project is complete/);
-	// A fresh epic with tickets still open never suggests the next one.
+	// A fresh epic with tickets still open keeps the board and never suggests the next one.
 	await writeFile(join(f.dir, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "in_progress" } } }));
 	const open = renderStatus(f.project, logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo"), logic);
+	assert.ok(open.startsWith("| ID | Ticket"));
 	assert.doesNotMatch(open, /next epic/);
 	assert.equal(nextEpicHint({ feature: { tier: "T1" }, epic: { n: 1 } }), "");
 });

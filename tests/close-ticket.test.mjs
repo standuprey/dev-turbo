@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forceCloseTicket, readFeatureStatus } from "../dt.mjs";
+import { forceCloseTicket, readFeatureStatus, nextEpic } from "../dt.mjs";
 
 test("force closure closes any ticket, started or not, and preserves unfinished work and remote records", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "dt-close-"));
@@ -80,4 +80,43 @@ test("force-closing the last ticket of a T2 epic closes it and points at the nex
   const fresh = JSON.parse(await readFile(join(folder, "progress.json"), "utf8"));
   assert.match(fresh.next, /write the tickets for the next epic: 2 Second epic/);
   assert.equal(fresh.tickets, undefined);
+});
+
+test("next-epic closes the finished epic and reports the next one; open epics refuse", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "dt-next-epic-"));
+  const root = await mkdtemp(join(tmpdir(), "dt-next-epic-root-"));
+  t.after(async () => { await rm(base, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); });
+  const ctx = { featuresBase: base, root, mainRoot: root };
+  const folder = join(base, "t2"), docs = join(root, "docs");
+  await mkdir(join(folder, "tickets"), { recursive: true });
+  await mkdir(docs, { recursive: true });
+  await writeFile(join(folder, "feature.json"), JSON.stringify({ slug: "t2", tier: "T2", type: "service" }));
+  await writeFile(join(folder, "tickets", "00.md"), '---\nid: "00"\ntitle: First\n---\n');
+  await writeFile(join(folder, "tickets", "01.md"), '---\nid: "01"\ntitle: Next\n---\n');
+  await writeFile(join(docs, "direction.md"), "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n");
+  await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done" }, "01": { status: "todo" } } }));
+  // An epic with an open ticket refuses to close.
+  assert.throws(() => nextEpic(ctx, "t2"), /still has open ticket/);
+  assert.equal(existsSync(join(folder, "epics")), false);
+  // /dt-next-epic on the finished epic archives it, prunes the roadmap and returns the next one.
+  await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done" }, "01": { status: "done" } } }));
+  const closed = nextEpic(ctx, "t2");
+  assert.deepEqual(closed.closed, { n: 1, title: "First epic" });
+  assert.deepEqual(closed.next, { n: 2, title: "Second epic" });
+  assert.equal(closed.complete, false);
+  assert.equal(existsSync(join(folder, "epics", "1-first-epic", "progress.json")), true);
+  assert.equal(readFileSync(join(docs, "direction.md"), "utf8").includes("1. First epic"), false);
+  // Running it again on the now-fresh state is a no-op report, never a double archive.
+  const again = nextEpic(ctx, "t2");
+  assert.equal(again.closed, null);
+  assert.deepEqual(again.next, { n: 2, title: "Second epic" });
+  assert.equal(readdirSync(join(folder, "epics")).length, 1);
+  // The last epic reports project completion.
+  await writeFile(join(docs, "direction.md"), "## 2. Second epic\n\nOutcome: second.\n");
+  await writeFile(join(folder, "tickets", "00.md"), '---\nid: "00"\ntitle: Only\n---\n');
+  await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done" } } }));
+  const last = nextEpic(ctx, "t2");
+  assert.deepEqual(last.closed, { n: 2, title: "Second epic" });
+  assert.equal(last.next, null);
+  assert.equal(last.complete, true);
 });
