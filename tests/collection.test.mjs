@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, promotePendingEpic } from "../dt.mjs";
+import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, promotePendingEpic, readFeatureStatus } from "../dt.mjs";
 
 const DIRECTION = `# Directions
 
@@ -144,6 +144,21 @@ test("an epic with an open ticket cannot close; a second close of the same epic 
   assert.equal(again.next.slug, "render");
   assert.equal(await readFile(join(repo2, "docs", "history.md"), "utf8"), before);
   assert.equal(epicClosePreview(ctx2, "carma").closed, null, "preview of an already-closed epic reports the next one");
+});
+
+test("a collection umbrella's board is its current epic's, never stale inline tickets", async (t) => {
+  const { ctx, umbrella, featuresBase } = await fixture(t);
+  // Stale legacy inline tickets inside the umbrella folder must not surface as the board.
+  await mkdir(join(umbrella, "tickets"), { recursive: true });
+  await writeFile(join(umbrella, "tickets", "99.md"), '---\nid: "99"\ntitle: "Stale inline"\n---\n');
+  const upProg = JSON.parse(await readFile(join(umbrella, "progress.json"), "utf8"));
+  upProg.tickets = { "99": { status: "review" } };
+  await writeFile(join(umbrella, "progress.json"), JSON.stringify(upProg));
+  const d = readFeatureStatus(ctx, "carma");
+  assert.deepEqual(d.tickets.map((x) => x.id), ["00"], "board comes from the current epic's T1 project");
+  assert.equal(d.prog.tickets["00"].status, "done");
+  assert.equal(d.collection.current.slug, "instruments");
+  assert.equal(existsSync(join(featuresBase, "instruments", "progress.json")), true);
 });
 
 test("approving a pending epic promotes it to current only when it is next in build order", async (t) => {

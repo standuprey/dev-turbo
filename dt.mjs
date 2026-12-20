@@ -732,8 +732,12 @@ export function legacyQuickPlan(feature, prog) {
 function collect(ctx, slug, { gh = true } = {}) {
   const p = mustFeature(ctx, slug);
   const feature = readJson(p.feature);
-  const tickets = loadTickets(ctx, slug);
-  let prog = loadProgress(ctx, slug);
+  const collection = feature.tier === "T2" ? epicCollection(ctx, slug, { p }) : null;
+  // In a collection the umbrella's board IS the current epic's T1 board (own tickets/progress);
+  // anything left in the umbrella folder (legacy inline tickets) is stale and never surfaced.
+  const epicP = collection?.current && fs.existsSync(P(ctx, collection.current.slug).feature) ? collection.current.slug : slug;
+  const tickets = loadTickets(ctx, epicP);
+  let prog = loadProgress(ctx, epicP);
   let refreshFailed = 0;
   if (gh && !DRY) {
     const obs = observe(ctx, prog);
@@ -1299,8 +1303,11 @@ function cmdGate(ctx, slug, n, decision) {
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
   if (n === 3 && decision === "approve") {
     afterMerge(ctx, slug, ticket);
-    // The last closed ticket of the current epic closes the epic automatically.
-    maybeCloseEpic(ctx, slug, tier, prog);
+    // The last closed ticket of the current epic closes the epic automatically — never on a
+    // collection: its epics are their own T1 projects and close through them (below). A gate 3
+    // on a collection umbrella can only touch stale inline tickets and must not archive them.
+    const col = epicCollection(ctx, slug, { p });
+    if (!col) maybeCloseEpic(ctx, slug, tier, prog);
     // A T1 that is a T2 collection's current epic closes that epic when its tickets all passed.
     if (tier !== "T2") {
       const owned = collectionForEpic(ctx, slug);
