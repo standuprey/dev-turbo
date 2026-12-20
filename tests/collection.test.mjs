@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, promotePendingEpic, readFeatureStatus } from "../dt.mjs";
+import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, promotePendingEpic, readFeatureStatus, resolveT2Project } from "../dt.mjs";
 
 const DIRECTION = `# Directions
 
@@ -15,6 +15,10 @@ Stub pair today.
 ## 2. Offline render and stems
 
 Nothing offline exists yet.
+
+## 3. Project history
+
+Versioned saves.
 
 `;
 const historyLine = (text) => text.split("\n").find((l) => /^## 1\./.test(l));
@@ -159,6 +163,30 @@ test("a collection umbrella's board is its current epic's, never stale inline ti
   assert.equal(d.prog.tickets["00"].status, "done");
   assert.equal(d.collection.current.slug, "instruments");
   assert.equal(existsSync(join(featuresBase, "instruments", "progress.json")), true);
+});
+
+test("resolveT2Project finds the collection umbrella from a child epic or without a selection", async (t) => {
+  const { ctx } = await fixture(t);
+  assert.equal(resolveT2Project(ctx, "instruments"), "carma");
+  assert.equal(resolveT2Project(ctx, "render"), "carma");
+  assert.equal(resolveT2Project(ctx, ""), "carma");
+  assert.equal(resolveT2Project(ctx, "carma"), "carma");
+});
+
+test("a collection close validates the roadmap and lists ticket outcomes when verification is absent", async (t) => {
+  const { ctx, repoDir, child } = await fixture(t);
+  await writeFile(join(child, "tickets", "00.md"), '---\nid: "00"\ntitle: "Instruments registry"\n---\n\n## Outcome\n\nShips the registry and host seam.\n');
+  const progress = JSON.parse(await readFile(join(child, "progress.json"), "utf8"));
+  delete progress.tickets["00"].verification;
+  await writeFile(join(child, "progress.json"), JSON.stringify(progress));
+  await writeFile(join(repoDir, "docs", "history.md"), "## 8. Earlier work (closed 2026-12-01)\n\n- old\n");
+  const preview = epicClosePreview(ctx, "carma");
+  assert.match(preview.closed.history, /^## 9\. Instruments and plugin host \(closed/);
+  assert.match(preview.closed.history, /- 00 Instruments registry: Ships the registry and host seam\./);
+  // A roadmap whose first entry disagrees with the manifest current epic refuses to close.
+  await writeFile(join(repoDir, "docs", "direction.md"), "## 1. Something else\n\n## 2. Offline render and stems\n");
+  assert.throws(() => epicClosePreview(ctx, "carma"), /align epics\.json/);
+  assert.throws(() => nextEpic(ctx, "carma"), /align epics\.json/);
 });
 
 test("approving a pending epic promotes it to current only when it is next in build order", async (t) => {

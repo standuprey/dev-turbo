@@ -282,6 +282,25 @@ export function collectionForEpic(ctx, slug) {
   }
   return null;
 }
+// Resolves which T2 project a command should act on without requiring an explicit selection:
+// a T2 slug stays itself, a child epic resolves to its collection umbrella, and an empty or
+// unrelated selection falls back to the repository's only T2 project.
+export function resolveT2Project(ctx, slug = "") {
+  if (slug) {
+    const p = P(ctx, slug);
+    if (readJson(p.feature).tier === "T2") return slug;
+    const owned = collectionForEpic(ctx, slug);
+    if (owned) return owned.umbrella;
+  }
+  if (!fs.existsSync(ctx.featuresBase)) fail("no T2 project found (run /dt-start and choose T2)");
+  const t2 = fs.readdirSync(ctx.featuresBase).filter((dir) => {
+    const p = P(ctx, dir);
+    return fs.existsSync(p.feature) && readJson(p.feature).tier === "T2";
+  });
+  if (t2.length === 1) return t2[0];
+  if (!t2.length) fail("no T2 project found (run /dt-start and choose T2)");
+  fail(`multiple T2 projects (${t2.join(", ")}): select one with /dt-resume`);
+}
 function mustFeature(ctx, slug) {
   const p = P(ctx, slug);
   if (!fs.existsSync(p.feature)) fail(`no feature ${slug} in ${ctx.featuresBase} (run /dt-start, then /dt-approve-plan)`);
@@ -323,11 +342,12 @@ function loadTickets(ctx, slug) {
   if (!fs.existsSync(p.tickets)) return [];
   return fs.readdirSync(p.tickets).filter((f) => f.endsWith(".md")).sort().map((f) => {
     const file = path.join(p.tickets, f);
-    const { data } = parseFrontmatter(fs.readFileSync(file, "utf8"));
+    const { data, body } = parseFrontmatter(fs.readFileSync(file, "utf8"));
     const list = (k) => (Array.isArray(data[k]) ? data[k] : data[k] ? [data[k]] : []);
+    const outcome = (body.match(/^##\s+Outcome\s*\n+([\s\S]*?)(?=\n##\s|$)/m)?.[1] || "").trim();
     return { id: pad(data.id || f.slice(0, 2)), file, title: data.title || f.replace(/\.md$/, ""), kind: data.kind || "AFK",
       blocked_by: list("blocked_by").map(pad), touches: list("touches"), unsafe_with: list("unsafe_with").map(pad),
-      verify: data.verify || "" };
+      verify: data.verify || "", outcome };
   });
 }
 const findTicket = (tickets, id) => tickets.find((t) => t.id === pad(id)) || fail(`no ticket ${pad(id)}`);
@@ -925,7 +945,7 @@ function cmdStatus(ctx, slug) {
       const n = live ? Object.keys(prog.tickets || {}).length : loadTickets(ctx, e.slug).length;
       const done = live ? Object.values(prog.tickets || {}).filter((t) => t.status === "done").length : 0;
       const count = live ? ` · ${done}/${n} done` : n ? ` · ${n} pending ticket${n === 1 ? "" : "s"}` : "";
-      const ready = e.state === "current" && !live ? " · approve with /dt-approve-plan" : "";
+      const ready = e.state === "current" && !live ? (n ? " · approve with /dt-approve-plan" : " · start with /dt-start") : "";
       return `- ${e.n} ${e.title} · ${e.state}${count} · project ${e.slug}${ready}`;
     });
     const prog = readJson(up.progress);
@@ -1015,7 +1035,7 @@ function cmdNext(ctx, slug) {
   const col = epicCollection(ctx, slug);
   if (col?.current) {
     const child = P(ctx, col.current.slug);
-    if (!fs.existsSync(child.feature)) fail(`the current epic ${col.current.n} ${col.current.title} (project ${col.current.slug}) is not approved yet — write its tickets and run /dt-approve-plan`);
+    if (!fs.existsSync(child.feature)) fail(`the current epic ${col.current.n} ${col.current.title} (project ${col.current.slug}) is not approved yet — ${loadTickets(ctx, col.current.slug).length ? "run /dt-approve-plan" : "start its plan with /dt-start"}`);
     slug = col.current.slug;
   }
   const plugins = getPlugins(ctx);
@@ -1338,13 +1358,28 @@ function appendSection(file, section) {
 }
 
 // One section per closed epic: the decision trace of what shipped, not a changelog.
-function shippedHistoryEntry(info, tickets, prog) {
+function nextHistoryNumber(file) {
+  if (!file || !fs.existsSync(file)) return 1;
+  const nums = [...fs.readFileSync(file, "utf8").matchAll(/^##\s+(\d+)\./gm)].map((m) => +m[1]);
+  return nums.length ? Math.max(...nums) + 1 : 1;
+}
+function shippedHistoryEntry(info, tickets, prog, historyFile) {
   const closed = new Date().toISOString().slice(0, 10);
+  const oneLine = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  const clip = (text, max = 280) => {
+    if (text.length <= max) return text;
+    const cut = text.slice(0, max);
+    const sentence = cut.lastIndexOf(". ");
+    if (sentence >= 100) return cut.slice(0, sentence + 1);
+    const space = cut.lastIndexOf(" ");
+    return `${cut.slice(0, space > 80 ? space : max).trimEnd()}…`;
+  };
   const rows = tickets.map((t) => {
-    const v = prog.tickets[t.id]?.verification;
-    return `- ${t.id} ${t.title}: ${(v || "merged").split("\n")[0].slice(0, 140)}`;
+    const verification = oneLine(prog.tickets[t.id]?.verification);
+    const feature = verification || oneLine(t.outcome) || "merged";
+    return `- ${t.id} ${t.title}: ${clip(feature)}`;
   }).join("\n");
-  return `## ${info.n}. ${epicTitle(info.title)} (closed ${closed})\n\n${rows}\n`;
+  return `## ${nextHistoryNumber(historyFile)}. ${epicTitle(info.title)} (closed ${closed})\n\n${rows}\n`;
 }
 
 // Removes the current epic's section (the first `## <n>.` heading) from the roadmap.
@@ -1384,7 +1419,7 @@ function maybeCloseEpic(ctx, slug, tier, prog, quiet = false) {
   const name = `${info.n} ${epicTitle(info.title)}`;
   const dir = path.join(p.dir, "epics", epicArchiveName(name));
   if (fs.existsSync(dir)) return; // never archive over an already closed epic
-  appendSection(p.history, shippedHistoryEntry(info, tickets, prog));
+  appendSection(p.history, shippedHistoryEntry(info, tickets, prog, p.history));
   pruneDirectionEntry(p.direction, info);
   withLock(p.progress, () => {
     fs.mkdirSync(dir, { recursive: true });
@@ -1427,7 +1462,7 @@ function maybeCloseEpicCollection(ctx, umbrella, epic, quiet = false) {
   const name = `${info.n} ${epicTitle(info.title)}`;
   const dir = path.join(up.dir, "epics", epicArchiveName(name));
   if (fs.existsSync(dir)) return; // never archive over an already closed epic
-  appendSection(up.history, shippedHistoryEntry(info, tickets, childProg));
+  appendSection(up.history, shippedHistoryEntry(info, tickets, childProg, up.history));
   pruneDirectionEntry(up.direction, info);
   withLock(up.progress, () => {
     fs.mkdirSync(dir, { recursive: true });
@@ -1521,18 +1556,34 @@ function cmdEpicClose(ctx, slug) {
 // What /dt-next-epic would record, prune and start next, without mutating anything. Fails when
 // the current epic still has open tickets. closed is null once the epic is already archived
 // (nothing left to record); next is the following roadmap entry to build, or null at the end.
-// Collection preview for /dt-next-epic: the current epic closes from its own T1 project's tickets.
-function epicCollectionClosingPreview(ctx, slug, col) {
+// The roadmap's first entry must be the collection's current epic and its follower must be the
+// first pending one; otherwise a close or promote would archive the wrong epic.
+function validateCollectionRoadmap(ctx, slug, col) {
   const info = epicInfo(P(ctx, slug));
   if (!info?.n) fail("no future epics in docs/direction.md: the T2 collection is already complete");
+  if (!col.current) fail("the T2 collection has no current epic");
+  const cur = col.current;
+  if (cur.n !== info.n || epicTitle(cur.title) !== epicTitle(info.title)) {
+    fail(`docs/direction.md leads with ${info.n} ${info.title}, but the collection's current epic is ${cur.n} ${cur.title} (project ${cur.slug}) — align epics.json and the roadmap first`);
+  }
+  const next = info.next;
+  const pending = col.pending[0];
+  if (next ? (!pending || pending.n !== next.n || epicTitle(pending.title) !== epicTitle(next.title)) : Boolean(pending)) {
+    fail(`the collection manifest does not match the roadmap after epic ${info.n}: expected ${next ? `${next.n} ${next.title}` : "no pending epic"}${pending ? `, found ${pending.n} ${pending.title}` : ""}`);
+  }
+  return info;
+}
+// Collection preview for /dt-next-epic: the current epic closes from its own T1 project's tickets.
+function epicCollectionClosingPreview(ctx, slug, col) {
+  const info = validateCollectionRoadmap(ctx, slug, col);
   const prog = readJson(P(ctx, col.current.slug).progress);
   const tickets = loadTickets(ctx, col.current.slug);
   const open = tickets.filter((t) => prog.tickets[t.id]?.status !== "done");
   if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
-  const next = tickets.length ? col.pending[0] : null;
+  const next = tickets.length ? col.pending[0] : col.current;
   return {
     tier: "T2",
-    closed: tickets.length ? { n: info.n, title: epicTitle(info.title), history: shippedHistoryEntry(info, tickets, prog), readme: readmeNeedsUpdate(ctx, info) } : null,
+    closed: tickets.length ? { n: info.n, title: epicTitle(info.title), history: shippedHistoryEntry(info, tickets, prog, P(ctx, slug).history), readme: readmeNeedsUpdate(ctx, info) } : null,
     next: next ? { n: next.n, title: next.title, slug: next.slug } : null,
     complete: !next,
   };
@@ -1558,7 +1609,7 @@ export function epicClosePreview(ctx, slug) {
     tier,
     // The history entry records the epic as actually implemented: one line per ticket with its
     // saved verification, the same text the close appends to docs/history.md.
-    closed: tickets.length ? { n: info.n, title: info.title, history: shippedHistoryEntry(info, tickets, prog), readme: readmeNeedsUpdate(ctx, info) } : null,
+    closed: tickets.length ? { n: info.n, title: info.title, history: shippedHistoryEntry(info, tickets, prog, p.history), readme: readmeNeedsUpdate(ctx, info) } : null,
     next: build ? { n: build.n, title: build.title } : null,
     complete: !build,
   };
@@ -1574,8 +1625,7 @@ export function nextEpic(ctx, slug, opts = {}) {
   const col = epicCollection(ctx, slug, { p });
   if (col) {
     if (!col.current) fail("the T2 collection has no current epic to close");
-    const before = epicInfo(p);
-    if (!before?.n) fail("no future epics in docs/direction.md: the T2 collection is already complete");
+    const before = validateCollectionRoadmap(ctx, slug, col);
     const prog = readJson(P(ctx, col.current.slug).progress);
     const open = loadTickets(ctx, col.current.slug).filter((t) => prog.tickets[t.id]?.status !== "done");
     if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);

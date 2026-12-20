@@ -12,7 +12,8 @@ The current epic of T2 feature "$1" just closed automatically: its last ticket p
 - In a T2 **collection** (the feature folder has `epics.json`): the closed epic's whole T1 project was archived
   (`epics/<n>-<title>/`), the next pending epic became current, and its project folder was created — pending its
   own plan approval. The next step records `approve the next epic ...: /dt-approve-plan`. Each later epic is a
-  fresh T1 plan: write its tickets under `<features dir>/<current-slug>/tickets/` and let the user approve it.
+  fresh T1 plan: start it with `/dt-start` using its manifest slug, write its tickets under
+  `<features dir>/<current-slug>/tickets/` and let the user approve it.
 
 ## Your job
 1. Verify the generated `docs/history.md` entry against the ticket outcomes and verifications; fix factual errors. Never rewrite or renumber earlier entries. No future-epic content goes into history: it is the decision trace of what shipped.

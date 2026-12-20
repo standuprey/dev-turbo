@@ -154,8 +154,10 @@ T1 tickets follow the slice, size and shared-change rules below, without a brief
   the first epic `current`, the rest `pending`. The current epic's tickets are then written under its own T1
   project folder (`<features dir>/<slug>/`), and approving the plan creates the collection plus the current epic's
   T1 project in one step. Each later epic gets its own plan approval; when an epic closes, dev-turbo archives its
-  whole T1 project under the collection and promotes the next pending epic to current. Without `epics.json` the T2
-  keeps the inline layout (tickets in the feature folder itself).
+  whole T1 project under the collection and promotes the next pending epic to current. Starting that next epic
+  reuses its manifest slug and writes its tickets under `<features dir>/<slug>/tickets/`, keeping the roadmap's
+  first entry and the manifest in step. Without `epics.json` the T2 keeps the inline layout (tickets in the
+  feature folder itself).
 - Tickets are vertical slices with a demoable outcome, never a layer or "phase N of M": roughly one module boundary, one agent context and under ~700 lines of change, measured as net growth.
 - Any ticket line limit counts net growth: `added lines - removed lines`, summed across all files in the full ticket diff against the merge base with its PR base branch. Never use `added lines + removed lines`, an absolute value or per-commit churn; replacements cancel and negative counts stay negative.
 - Anything shared (migration, dependency bump, flag wiring) is its own ticket that lands first. Encode shared modules in `touches` and real conflicts in `unsafe_with`.

@@ -19,7 +19,7 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 	execFileSync("git", ["remote", "add", "origin", `https://github.com/${key}.git`], { cwd: dir });
 	execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: dir });
 	await writeFile(join(dir, "config.json"), JSON.stringify({ defaults: {} }));
-	await writeFile(join(dir, "dt.mjs"), `export { readFeatureStatus, forceCloseTicket, pickReady, nextEpic, epicClosePreview } from ${JSON.stringify(new URL("../dt.mjs", import.meta.url).href)};\nexport const resolveRepo = () => ({ ...${JSON.stringify(repo)}, root: "/repo" });\n`);
+	await writeFile(join(dir, "dt.mjs"), `export { readFeatureStatus, forceCloseTicket, pickReady, nextEpic, epicClosePreview, resolveT2Project } from ${JSON.stringify(new URL("../dt.mjs", import.meta.url).href)};\nexport const resolveRepo = () => ({ ...${JSON.stringify(repo)}, root: "/repo" });\n`);
 	const require = createRequire(join(pkg, "package.json")), { createJiti } = require("jiti");
 	// Match Pi's legacy pi-ai import mapping, which also exposes TypeBox.
 	const ai = join(dir, "pi-ai.mjs");

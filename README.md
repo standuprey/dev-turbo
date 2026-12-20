@@ -82,7 +82,7 @@ See [workflow.md](workflow.md) for the detailed map.
 | `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
 | `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. Closing the last ticket of the current epic closes it (see the T2 epic loop). |
-| `/dt-next-epic` | Close a finished T2 epic (every ticket done): confirm the `docs/history.md` entry (the epic as actually implemented), archive it, then point at the next epic from `docs/direction.md` to write its tickets and start it. Useful when the epic finished without triggering the automatic close. |
+| `/dt-next-epic` | Close a finished T2 epic (every ticket done): works from the T2 project or any child epic project without `/dt-resume`; confirm the `docs/history.md` entry (the epic as actually implemented), archive it, then start the next epic from `docs/direction.md` with `/dt-start` (a collection child is promoted first). Useful when the epic finished without triggering the automatic close. |
 | `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
 | `/dt-staging-test [id]` | Generate a staging test script and runbook for a ticket PR, wait for your review, run it, then record passed checks in the PR. |
 | `/dt-revise [change]` | Optionally request a plan edit, or without arguments audit plan/ticket coverage in both directions. |
@@ -121,9 +121,10 @@ branches — linked back to the T2, which keeps the roadmap, the gates and the e
 creates the collection and the current epic's T1 project in one step; `next`/`status`/`epic` on the T2 delegate to
 the current epic; closing an epic (its last ticket at gate 3, or `/dt-next-epic`) appends history, prunes the
 roadmap, archives the epic's whole T1 project under the collection and promotes the next pending epic to current.
-Each later epic is a fresh T1 plan approved by its own `/dt-approve-plan`. Child T1s stay fully selectable in
-`/dt-resume` (tagged "epic of <t2>"), so an epic can also be run directly. A T2 without `epics.json` keeps the
-inline layout above, unchanged.
+`/dt-next-epic` resolves the umbrella automatically from a child epic or the repository's only T2 project; after
+the close it starts the next epic's plan with `/dt-start`. Each later epic is a fresh T1 plan approved by its own
+`/dt-approve-plan`. Child T1s stay fully selectable in `/dt-resume` (tagged "epic of <t2>"), so an epic can also
+be run directly. A T2 without `epics.json` keeps the inline layout above, unchanged.
 
 ### Changing the plan
 
