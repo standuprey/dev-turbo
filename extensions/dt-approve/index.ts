@@ -9,6 +9,19 @@ import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@ear
 import { Box, Markdown } from "@earendil-works/pi-tui";
 import { createModuleLoader } from "../dt-session/runtime.ts";
 
+// A T2 collection plan keeps its current epic's tickets in that epic's own T1 project folder;
+// those ticket files are part of the approved plan, so they join the confirmation hash.
+const currentEpicTicketFiles = async (repo: { featuresBase: string }, slug: string) => {
+	try {
+		const raw = JSON.parse(await readFile(join(repo.featuresBase, slug, "epics.json"), "utf8"));
+		const current = (raw.epics || []).find((e: any) => e.state === "current");
+		if (!current) return [];
+		const dir = join(repo.featuresBase, current.slug, "tickets");
+		if (!existsSync(dir)) return [];
+		return (await readdir(dir)).filter((f) => f.endsWith(".md")).sort().map((f) => join(dir, f));
+	} catch { return []; }
+};
+
 export default async function (pi: ExtensionAPI) {
 	const load = createModuleLoader(import.meta.url);
 	const { ENTRY, restoreProject } = await load("../dt-session/state.mjs");
@@ -30,6 +43,7 @@ export default async function (pi: ExtensionAPI) {
 			// A pending plan's files are hashed too, so edits during confirmation are caught.
 			const planDir = scope ? join(repo.featuresBase, scope.slug) : null;
 			const planFiles = planDir ? [join(repo.mainRoot || repo.root, "docs", "direction.md"), join(repo.mainRoot || repo.root, "docs", "history.md"), ...(existsSync(join(planDir, "tickets")) ? (await readdir(join(planDir, "tickets"))).filter((f) => f.endsWith(".md")).sort().map((f) => join(planDir, "tickets", f)) : [])] : [];
+			if (scope?.tier === "T2") planFiles.push(...(await currentEpicTicketFiles(repo, scope.slug)));
 			// T2 plans hash the in-repo roadmap; a legacy spec.md is still covered.
 			const files = scope ? planFiles : snapshot ? [snapshot.p.feature, snapshot.p.progress,
 				...([snapshot.p.direction, snapshot.p.history, snapshot.p.spec] as string[]).filter((f) => existsSync(f)),

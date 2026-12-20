@@ -149,6 +149,13 @@ T1 tickets follow the slice, size and shared-change rules below, without a brief
 - Every epic follows the T1 rules: 1-5 outcome-level tickets, ticket 00 the first slice, `blocked_by` lists only real dependencies; no brief, no walking skeleton.
 - One epic at a time: the first unbuilt entry of `docs/direction.md`. Parallel work is across that epic's tickets, not across epics.
 - Tickets of the current epic live in the external feature folder and are scheduled exactly like T1 tickets.
+- A T2 can be a *collection* (one T1 project per epic): write `epics.json` in the feature folder mapping every
+  roadmap entry to its own T1 project slug — `{epics: [{n, title, slug, state}]}`, state `pending | current | closed`,
+  the first epic `current`, the rest `pending`. The current epic's tickets are then written under its own T1
+  project folder (`<features dir>/<slug>/`), and approving the plan creates the collection plus the current epic's
+  T1 project in one step. Each later epic gets its own plan approval; when an epic closes, dev-turbo archives its
+  whole T1 project under the collection and promotes the next pending epic to current. Without `epics.json` the T2
+  keeps the inline layout (tickets in the feature folder itself).
 - Tickets are vertical slices with a demoable outcome, never a layer or "phase N of M": roughly one module boundary, one agent context and under ~700 lines of change, measured as net growth.
 - Any ticket line limit counts net growth: `added lines - removed lines`, summed across all files in the full ticket diff against the merge base with its PR base branch. Never use `added lines + removed lines`, an absolute value or per-commit churn; replacements cancel and negative counts stay negative.
 - Anything shared (migration, dependency bump, flag wiring) is its own ticket that lands first. Encode shared modules in `touches` and real conflicts in `unsafe_with`.
