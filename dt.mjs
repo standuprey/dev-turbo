@@ -786,7 +786,9 @@ function listFeatures(ctx) {
       const d = collect(ctx, slug, { gh: false });
       const { next } = nextOf(d);
       const done = d.tickets.filter((t) => d.st[t.id].status === "done").length;
-      const board = d.tickets.length ? ` · ${done}/${d.tickets.length} done` : "";
+      const board = d.collection?.current
+        ? ` · collection · current ${d.collection.current.n} ${d.collection.current.title} (${d.collection.current.slug})`
+        : d.tickets.length ? ` · ${done}/${d.tickets.length} done` : "";
       const owned = d.feature.tier === "T1" ? collectionForEpic(ctx, slug) : null;
       return { slug, tier: d.feature.tier || "", type: d.feature.type || "", phase: d.phase, next, updated: d.prog.updated,
         label: `${slug} · ${d.phase}${board}${owned ? ` · epic of ${owned.umbrella}` : ""} · ${ago(d.prog.updated)} · next: ${next}` };
