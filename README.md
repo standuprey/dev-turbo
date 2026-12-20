@@ -82,7 +82,7 @@ See [workflow.md](workflow.md) for the detailed map.
 | `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
 | `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. Closing the last ticket of the current epic closes it (see the T2 epic loop). |
-| `/dt-next-epic` | Close a finished T2 epic (every ticket done) and report the next one from `docs/direction.md`. Useful when the epic finished without triggering the automatic close. |
+| `/dt-next-epic` | Close a finished T2 epic (every ticket done): confirm the `docs/history.md` entry (the epic as actually implemented), archive it, then point at the next epic from `docs/direction.md` to write its tickets and start it. Useful when the epic finished without triggering the automatic close. |
 | `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
 | `/dt-staging-test [id]` | Generate a staging test script and runbook for a ticket PR, wait for your review, run it, then record passed checks in the PR. |
 | `/dt-revise [change]` | Optionally request a plan edit, or without arguments audit plan/ticket coverage in both directions. |

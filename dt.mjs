@@ -353,7 +353,8 @@ export function forceCloseTicket(ctx, slug, id, reason) {
   });
   notifyFeaturesWrite(ctx, slug, `dt: close ${slug} ticket ${ticket.id}`);
   // The last closed ticket of the current epic closes the epic automatically, exactly like gate 3 approval.
-  maybeCloseEpic(ctx, slug, readJson(P(ctx, slug).feature).tier || "T2", prog);
+  // Quiet: /dt-close reports the finished epic through the extension message, not CLI output.
+  maybeCloseEpic(ctx, slug, readJson(P(ctx, slug).feature).tier || "T2", prog, true);
   return prog;
 }
 
@@ -1249,7 +1250,7 @@ function readmeNeedsUpdate(ctx, info) {
 
 // Closes the current epic as soon as its last ticket passes gate 3. No-op for every other
 // ticket state: cancelled or rejected tickets keep the epic open.
-function maybeCloseEpic(ctx, slug, tier, prog) {
+function maybeCloseEpic(ctx, slug, tier, prog, quiet = false) {
   if (tier !== "T2" || DRY) return;
   const p = P(ctx, slug);
   const info = epicInfo(p);
@@ -1275,11 +1276,14 @@ function maybeCloseEpic(ctx, slug, tier, prog) {
     fresh.next = steps.length ? steps.join("; then ") : "all epics done: the T2 project is complete";
     writeJson(p.progress, fresh);
     fs.mkdirSync(p.tickets, { recursive: true });
-    console.log(`epic closed: ${info.n} ${epicTitle(info.title)}`);
-    console.log(`  archived -> ${dir}`);
-    console.log(`  history entry appended to ${p.history}; ${p.direction} pruned — commit both`);
-    if (readme) console.log(`  ${readme} does not mention the shipped epic yet — update it`);
-    console.log(nextName ? `next epic: ${nextName} — write its tickets in ${p.tickets} (T1 format)` : "project complete: no future epics left in docs/direction.md");
+    // Quiet mode keeps extension-invoked closes (in-process) from dumping CLI text into the UI.
+    if (!quiet) {
+      console.log(`epic closed: ${info.n} ${epicTitle(info.title)}`);
+      console.log(`  archived -> ${dir}`);
+      console.log(`  history entry appended to ${p.history}; ${p.direction} pruned — commit both`);
+      if (readme) console.log(`  ${readme} does not mention the shipped epic yet — update it`);
+      console.log(nextName ? `next epic: ${nextName} — write its tickets in ${p.tickets} (T1 format)` : "project complete: no future epics left in docs/direction.md");
+    }
   });
 }
 function cmdEpic(ctx, slug) {
@@ -1320,11 +1324,39 @@ function cmdEpicClose(ctx, slug) {
   console.log(info?.n ? `next epic: ${info.n} ${info.title} — write its tickets in ${p.tickets} (T1 format), commit any docs edits` : "project complete: no future epics left in docs/direction.md");
 }
 
+// What /dt-next-epic would record, prune and start next, without mutating anything. Fails when
+// the current epic still has open tickets. closed is null once the epic is already archived
+// (nothing left to record); next is the following roadmap entry to build, or null at the end.
+export function epicClosePreview(ctx, slug) {
+  const p = mustFeature(ctx, slug);
+  const tier = readJson(p.feature).tier || "T2";
+  if (tier !== "T2") fail("next-epic applies to T2 projects only");
+  const info = epicInfo(p);
+  if (!info) fail(`no ${p.direction}: write the future epics there (## <n>. <title>) and commit the file`);
+  if (!info.n) fail("no future epics in docs/direction.md: the T2 project is already complete");
+  const prog = loadProgress(ctx, slug);
+  const tickets = loadTickets(ctx, slug);
+  const open = tickets.filter((t) => prog.tickets[t.id]?.status !== "done");
+  if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
+  // The epic to record is the current roadmap entry; the epic to build next is its follower while
+  // the current one is still open, or the first entry once it is archived (same as nextEpic).
+  const build = (tickets.length ? info.next : info.n ? info : null);
+  return {
+    tier,
+    // The history entry records the epic as actually implemented: one line per ticket with its
+    // saved verification, the same text the close appends to docs/history.md.
+    closed: tickets.length ? { n: info.n, title: info.title, history: shippedHistoryEntry(info, tickets, prog), readme: readmeNeedsUpdate(ctx, info) } : null,
+    next: build ? { n: build.n, title: build.title } : null,
+    complete: !build,
+  };
+}
+
 // /dt-next-epic: the manual trigger for a finished epic. Closes the current epic when every ticket
 // is done (the same archive as the automatic last-ticket close) and reports the next one.
 // Epics already closed (or past the last one) are reported as-is without re-archiving.
 // Returns { closed, next, complete } for the caller: closed is the archived epic (or null).
-export function nextEpic(ctx, slug) {
+// opts.quiet suppresses CLI output for in-process (extension) calls.
+export function nextEpic(ctx, slug, opts = {}) {
   const p = mustFeature(ctx, slug);
   const tier = readJson(p.feature).tier || "T2";
   if (tier !== "T2") fail("next-epic applies to T2 projects only");
@@ -1336,7 +1368,7 @@ export function nextEpic(ctx, slug) {
   const open = tickets.filter((t) => prog.tickets[t.id]?.status !== "done");
   if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
   if (DRY) return { closed: null, next: { n: before.n, title: before.title }, complete: false };
-  maybeCloseEpic(ctx, slug, tier, prog); // archives only when tickets exist, are all done and not already archived
+  maybeCloseEpic(ctx, slug, tier, prog, opts.quiet); // archives only when tickets exist, are all done and not already archived
   const after = epicInfo(p);
   const closed = tickets.length > 0 && after?.n !== before.n && before.n ? { n: before.n, title: before.title } : null;
   return { closed, next: after?.n ? { n: after.n, title: after.title } : null, complete: !after?.n };

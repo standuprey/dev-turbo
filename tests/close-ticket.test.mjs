@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forceCloseTicket, readFeatureStatus, nextEpic } from "../dt.mjs";
+import { forceCloseTicket, readFeatureStatus, nextEpic, epicClosePreview } from "../dt.mjs";
 
 test("force closure closes any ticket, started or not, and preserves unfinished work and remote records", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "dt-close-"));
@@ -98,16 +98,32 @@ test("next-epic closes the finished epic and reports the next one; open epics re
   // An epic with an open ticket refuses to close.
   assert.throws(() => nextEpic(ctx, "t2"), /still has open ticket/);
   assert.equal(existsSync(join(folder, "epics")), false);
+  // The confirmation preview shows what would be recorded without touching anything.
+  await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done", verification: "Verified first bit" }, "01": { status: "done" } } }));
+  await writeFile(join(root, "README.md"), "# t2\n");
+  const preview = epicClosePreview(ctx, "t2");
+  assert.deepEqual(preview.closed, { n: 1, title: "First epic", history: preview.closed.history, readme: join(root, "README.md") });
+  assert.match(preview.closed.history, /## 1\. First epic \(closed/);
+  assert.match(preview.closed.history, /- 00 First: Verified first bit/);
+  assert.deepEqual(preview.next, { n: 2, title: "Second epic" });
+  assert.equal(preview.complete, false);
+  assert.equal(existsSync(join(folder, "epics")), false, "preview must not archive");
+  assert.equal(readFileSync(join(docs, "direction.md"), "utf8").includes("1. First epic"), true, "preview must not prune");
   // /dt-next-epic on the finished epic archives it, prunes the roadmap and returns the next one.
-  await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done" }, "01": { status: "done" } } }));
-  const closed = nextEpic(ctx, "t2");
+  const closed = nextEpic(ctx, "t2", { quiet: true });
   assert.deepEqual(closed.closed, { n: 1, title: "First epic" });
   assert.deepEqual(closed.next, { n: 2, title: "Second epic" });
   assert.equal(closed.complete, false);
   assert.equal(existsSync(join(folder, "epics", "1-first-epic", "progress.json")), true);
   assert.equal(readFileSync(join(docs, "direction.md"), "utf8").includes("1. First epic"), false);
+  assert.match(JSON.parse(await readFile(join(folder, "epics", "1-first-epic", "progress.json"), "utf8")).tickets["00"].verification, /Verified first bit/);
+  // The preview mirrors the archived state: nothing left to record, next epic to build.
+  const after = epicClosePreview(ctx, "t2");
+  assert.equal(after.closed, null);
+  assert.deepEqual(after.next, { n: 2, title: "Second epic" });
+  assert.equal(after.complete, false);
   // Running it again on the now-fresh state is a no-op report, never a double archive.
-  const again = nextEpic(ctx, "t2");
+  const again = nextEpic(ctx, "t2", { quiet: true });
   assert.equal(again.closed, null);
   assert.deepEqual(again.next, { n: 2, title: "Second epic" });
   assert.equal(readdirSync(join(folder, "epics")).length, 1);
@@ -115,8 +131,10 @@ test("next-epic closes the finished epic and reports the next one; open epics re
   await writeFile(join(docs, "direction.md"), "## 2. Second epic\n\nOutcome: second.\n");
   await writeFile(join(folder, "tickets", "00.md"), '---\nid: "00"\ntitle: Only\n---\n');
   await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "done" } } }));
-  const last = nextEpic(ctx, "t2");
+  const last = nextEpic(ctx, "t2", { quiet: true });
   assert.deepEqual(last.closed, { n: 2, title: "Second epic" });
   assert.equal(last.next, null);
   assert.equal(last.complete, true);
+  // With the roadmap empty there is nothing to preview or close, same refusal as the close itself.
+  assert.throws(() => epicClosePreview(ctx, "t2"), /already complete/);
 });

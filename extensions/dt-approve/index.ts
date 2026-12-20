@@ -143,26 +143,56 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 		},
 	});
 
+	const epicKey = (v: { closed?: { n: number; title: string } | null; next?: { n: number; title: string } | null; complete?: boolean }) =>
+		JSON.stringify({ c: v.closed ? [v.closed.n, v.closed.title] : null, r: (v.closed as { readme?: string } | null)?.readme || "", n: v.next ? [v.next.n, v.next.title] : null, complete: Boolean(v.complete) });
 	pi.registerCommand("dt-next-epic", {
-		description: "Close the finished current epic and report the next one: /dt-next-epic",
+		description: "Confirm closing the finished T2 epic into docs/history.md and start the next one: /dt-next-epic",
 		handler: async (args, ctx) => {
 			currentCtx = ctx;
 			if (args.trim()) { ctx.ui.notify("Usage: /dt-next-epic", "warning"); return; }
 			if (busy || !ctx.isIdle()) { ctx.ui.notify("Finish or stop the current task before closing an epic.", "warning"); return; }
 			busy = true;
+			let lock: string | undefined;
 			try {
-				const { logic, repo, project, snapshot } = await view(ctx);
-				if (!project || !snapshot) throw new Error("No dev-turbo project selected. Run /dt-resume [slug].");
-				if (project.tier !== "T2") throw new Error("Epics apply to T2 projects only.");
-				const result = logic.nextEpic(repo, project.slug);
-				const closed = result.closed ? `Closed epic ${result.closed.n} ${result.closed.title} and archived it: history appended, roadmap pruned, docs to commit.\n\n` : "";
-				const next = result.next
-					? `Next epic: ${result.next.n} ${result.next.title} — write its tickets and start it.`
-					: "No future epics left in docs/direction.md: the T2 project is complete.";
+				const initial = await view(ctx);
+				if (!initial.project) throw new Error("No dev-turbo project selected. Run /dt-resume [slug].");
+				if (initial.project.tier !== "T2") throw new Error("Epics apply to T2 projects only.");
+				const { logic, repo, project } = initial;
+				const preview = logic.epicClosePreview(repo, project.slug);
+				const session = ctx.sessionManager.getSessionId();
+				// The current epic is already archived (or never had tickets): nothing to record or
+				// confirm, so just report the next epic to start.
+				if (!preview.closed) {
+					pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "next-epic" },
+						content: preview.next
+							? `## Next epic\n\n${preview.next.n} ${preview.next.title}: write its tickets from docs/direction.md, then start them with /dt-lane 00.`
+							: "## Project complete\n\nNo future epics left in docs/direction.md: the T2 project is complete." });
+					return;
+				}
+				if (!ctx.hasUI) throw new Error("A dialog-capable UI is required for the epic-close confirmation.");
+				const confirmed = await ctx.ui.confirm(
+					`Record epic ${preview.closed.n} ${preview.closed.title} in docs/history.md as implemented?`,
+					`Append this history entry (what actually shipped), prune docs/direction.md and archive the epic. Docs edits stay uncommitted for review:\n\n${preview.closed.history}${preview.closed.readme ? `\nThe repo README does not mention the epic yet: ${preview.closed.readme}` : ""}\n${preview.next ? `Next epic: ${preview.next.n} ${preview.next.title} — after closing, write its tickets from docs/direction.md and start them.` : "This is the last epic: the T2 project will be complete."}`
+				);
+				if (!confirmed) { ctx.ui.notify("Epic closure cancelled: nothing was changed.", "info"); return; }
+				if (currentCtx?.sessionManager.getSessionId() !== session) throw new Error("Session changed while confirming. No epic was closed.");
+				lock = await acquireLock(initial.repo, project.slug);
+				// Nothing changed while the dialog was open: a ticket got reopened, the roadmap edited
+				// or the archive appeared under a different name. Re-apply after reviewing.
+				const fresh = logic.epicClosePreview(repo, project.slug);
+				if (epicKey(fresh) !== epicKey(preview)) throw new Error("The epic state changed while confirming. Run /dt-next-epic again to review it.");
+				const result = logic.nextEpic(repo, project.slug, { quiet: true });
+				const lines = [
+					`Closed epic ${result.closed?.n ?? preview.closed.n} ${result.closed?.title ?? preview.closed.title}: docs/history.md records what shipped, docs/direction.md pruned, archive under the feature folder.`,
+				];
+				if (preview.closed.readme) lines.push(`Update ${preview.closed.readme} with what shipped.`);
+				if (preview.next) lines.push(`Next epic: ${preview.next.n} ${preview.next.title} — write its tickets from docs/direction.md, then start them with /dt-lane 00.`);
+				else lines.push("No future epics left in docs/direction.md: the T2 project is complete.");
+				lines.push("Commit the roadmap and history edits.");
 				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "next-epic" },
-					content: `## Next epic\n\n${closed}${next}` });
+					content: `## Epic closed: ${result.closed?.n ?? preview.closed.n} ${result.closed?.title ?? preview.closed.title}\n\n${lines.join("\n")}` });
 			} catch (e) { ctx.ui.notify(`dt-next-epic: ${e instanceof Error ? e.message : String(e)}`, "error"); }
-			finally { busy = false; }
+			finally { await releaseLock(lock, ctx); busy = false; }
 		},
 	});
 
