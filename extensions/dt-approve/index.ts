@@ -184,7 +184,7 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 				const preview = logic.epicClosePreview(repo, project.slug);
 				const session = ctx.sessionManager.getSessionId();
 				const startHint = (next: { n: number; title: string; slug?: string } | null) => next
-					? (next.slug ? `Starting its plan with /dt-start (slug ${next.slug}).` : "Write its tickets from docs/direction.md, then start them with /dt-lane 00.")
+					? (next.slug ? `Starting its plan with /dt-start (slug ${next.slug}).` : "Run `/dt-start` to write its tickets from docs/direction.md, then start them with `/dt-lane 00`.")
 					: "";
 				const startNext = (next: { n: number; title: string; slug?: string } | null) => {
 					if (!next?.slug) return;
