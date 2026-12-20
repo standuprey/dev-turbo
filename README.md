@@ -112,6 +112,19 @@ When every ticket of the current epic is done — the last merge-based close or 
 | Human merge | You merge every ticket PR. |
 | Close | `/dt-check-merged` closes every ticket whose PRs are all merged; then return to `/dt-lane`. |
 
+### T2 collections (one T1 project per epic)
+
+A T2 can instead model its epics as separate T1 projects: with an `epics.json` manifest in the feature folder
+(`{epics: [{n, title, slug, state}]}`, state `pending | current | closed`) every epic is its own T1 project at
+`<features dir>/<epic-slug>/` — its own feature.json, tickets, progress, claims and `ticket/<epic-slug>-<id>`
+branches — linked back to the T2, which keeps the roadmap, the gates and the epic order. Approving the T2 plan
+creates the collection and the current epic's T1 project in one step; `next`/`status`/`epic` on the T2 delegate to
+the current epic; closing an epic (its last ticket at gate 3, or `/dt-next-epic`) appends history, prunes the
+roadmap, archives the epic's whole T1 project under the collection and promotes the next pending epic to current.
+Each later epic is a fresh T1 plan approved by its own `/dt-approve-plan`. Child T1s stay fully selectable in
+`/dt-resume` (tagged "epic of <t2>"), so an epic can also be run directly. A T2 without `epics.json` keeps the
+inline layout above, unchanged.
+
 ### Changing the plan
 
 Agents may update the roadmap (T2: `docs/direction.md` in the repo) and editable tickets directly during implementation or review. No `/dt-revise` invocation is required. `/dt-revise <change>` remains an optional way to request a focused edit, with questions only for unresolved decisions. Implementation-only revisions leave the roadmap untouched; outcome, decision or roadmap changes update it and the affected tickets. `docs/history.md` is the closed-epic decision trace: append only, never edit earlier entries. `/dt-revise` without arguments audits coverage between the roadmap and tickets in both directions: missing epics or outcomes, unplanned ticket work, contradictions and dependency gaps. Clear documentation mismatches can be fixed directly; unresolved scope/design choices are asked in chat. Code is consulted only for factual ambiguity or an explicitly requested code-alignment audit.

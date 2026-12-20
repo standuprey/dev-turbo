@@ -21,11 +21,16 @@
 //   tickets/       the current epic's outcome, scope and dependencies (frontmatter)
 //   progress.json  current state only, written by this script: gates, next step, blockers, and per ticket
 //                  status, todo, verification, PRs and issues. Old states live in git history, not in the file.
-//   epics/         archived closed epics (tickets + progress snapshot)
+//   epics.json     T2 collections only: the manifest mapping every epic to its own T1 project slug
+//                  ({epics: [{n, title, slug, state}]}, state pending|current|closed)
+//   epics/         archived closed epics (tickets + progress snapshot; for collections the whole T1 project)
 // Features live outside the repository at <features dir>/<slug>/ (dt.mjs info shows it), shared by every checkout and lane.
 // T2 projects keep their roadmap in the repository: docs/direction.md lists future epics in build order and
 // docs/history.md records closed epics (decision trace, not a changelog). The current epic is the first entry
-// of docs/direction.md; its tickets and progress live in the external feature folder above.
+// of docs/direction.md; its tickets and progress live in the external feature folder above. A T2 *collection*
+// instead keeps one T1 project per epic (features/<repo>/<epic-slug>/), linked by epics.json: approving the
+// T2 creates the current epic's T1 project, next/status delegate to it, and closing it archives the project
+// and promotes the next pending epic (which gets its own plan approval).
 //
 // env: DT_DIR (default ~/.pi/agent/dt)
 
@@ -210,7 +215,7 @@ const P = (ctx, slug) => {
     ? path.join(ctx.mainRoot || ctx.root, "docs")
     : path.join(dir, ".nodocs"); // partial test contexts without a repository resolve to a path that never exists
   return { dir, spec: path.join(dir, "spec.md"), tickets: path.join(dir, "tickets"), feature: path.join(dir, "feature.json"),
-    progress: path.join(dir, "progress.json"), direction: path.join(docs, "direction.md"), history: path.join(docs, "history.md") };
+    progress: path.join(dir, "progress.json"), epics: path.join(dir, "epics.json"), direction: path.join(docs, "direction.md"), history: path.join(docs, "history.md") };
 };
 
 // Reads the first unbuilt epic from the in-repo roadmap, carma-style `## <n>. <title>` sections in
@@ -222,6 +227,60 @@ function epicInfo(p) {
   const entries = [...text.matchAll(/^##\s+(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: +m[1], title: m[2].trim() }));
   const current = entries[0];
   return current ? { n: current.n, title: current.title, remaining: entries.length, next: entries[1] ? { n: entries[1].n, title: entries[1].title } : null } : { remaining: 0 };
+}
+
+// ---------- T2 collections: one T1 project per epic ----------
+// A T2 can be a *collection*: every epic is its own T1 project (features/<repo>/<epic-slug>/ with its
+// own feature.json, tickets/ and progress.json) linked back by `epics.json` in the T2 folder. The
+// in-repo roadmap keeps the build order; the manifest maps each roadmap entry to the child project
+// slug and lifecycle state (pending | current | closed), so the tool itself knows the epics are T1
+// projects. A T2 without epics.json is the legacy inline layout (the current epic's tickets in the
+// T2 folder).
+const readEpics = (p) => {
+  const base = readJson(p.epics);
+  const epics = (Array.isArray(base?.epics) ? base.epics : []).map((e) => ({
+    n: +e.n, title: String(e.title || ""), slug: String(e.slug || ""),
+    state: ["pending", "current", "closed"].includes(e.state) ? e.state : "pending",
+  })).filter((e) => Number.isFinite(e.n) && e.title && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(e.slug));
+  return { version: Math.max(1, base?.version || 1), epics };
+};
+const writeEpics = (p, col) => writeJson(p.epics, col);
+// The manifest of a T2 collection (null when the T2 is legacy inline, or not a T2 at all).
+export function epicCollection(ctx, slug, { p, tier } = {}) {
+  const pp = p || P(ctx, slug);
+  const isT2 = tier ? tier === "T2" : readJson(pp.feature).tier === "T2";
+  if (!isT2 || !fs.existsSync(pp.epics)) return null;
+  const col = readEpics(pp);
+  if (!col.epics.length) return null;
+  const current = col.epics.find((e) => e.state === "current") || null;
+  return { p: pp, ...col, current, pending: col.epics.filter((e) => e.state === "pending"), closed: col.epics.filter((e) => e.state === "closed") };
+}
+// A pending epic approved/started out of turn becomes its collection's current epic, but only when
+// it is the next in build order and nothing else is current. Returns true when promoted.
+export function promotePendingEpic(ctx, slug) {
+  const owned = collectionForEpic(ctx, slug);
+  if (!owned || owned.epic.state !== "pending" || DRY) return false;
+  const up = P(ctx, owned.umbrella);
+  const col = readEpics(up);
+  if (col.epics.some((e) => e.state === "current")) return false;
+  const entry = col.epics.find((e) => e.slug === slug);
+  const first = col.epics.find((e) => e.state === "pending");
+  if (!entry || !first || first.slug !== slug) return false;
+  entry.state = "current";
+  writeEpics(up, col);
+  return true;
+}
+// Reverse lookup: which T2 collection owns a child epic project (and the epic's manifest entry).
+export function collectionForEpic(ctx, slug) {
+  const base = ctx.featuresBase;
+  if (!fs.existsSync(base)) return null;
+  for (const dir of fs.readdirSync(base)) {
+    const p = P(ctx, dir);
+    if (readJson(p.feature).tier !== "T2" || !fs.existsSync(p.epics)) continue;
+    const epic = readEpics(p).epics.find((e) => e.slug === slug);
+    if (epic) return { umbrella: dir, epic };
+  }
+  return null;
 }
 function mustFeature(ctx, slug) {
   const p = P(ctx, slug);
@@ -562,8 +621,9 @@ export function phaseOf(prog, { tickets, st }) {
 // the next roadmap entry; an already archived epic (fresh tickets dir, no open tickets) names the
 // current roadmap entry, which is the next epic to start.
 export function nextEpicHint(d) {
-  const { feature, epic, tickets = [], st = {}, prog = {} } = d;
+  const { feature, epic, tickets = [], st = {}, prog = {}, collection = null } = d;
   if (feature?.tier !== "T2" || !epic) return "";
+  if (collection) return ""; // collections drive the epic loop from their manifest, not from hint text
   if (tickets.length) {
     if (tickets.some((t) => st[t.id]?.status !== "done")) return "";
     return epic.next
@@ -596,11 +656,12 @@ function checkedLabel(prs, nowMs) {
   return ` (checked ${ago(times.sort()[0], nowMs)})`;
 }
 
-export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [], next, epic, refreshFailed = 0, nowMs = Date.now() }) {
+export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [], next, epic, refreshFailed = 0, nowMs = Date.now(), collection = null }) {
   const lines = [`**${slug}** · ${[feature.tier, feature.type].filter(Boolean).join(" ")} · ${phase} · saved ${ago(prog.updated, nowMs)}`,
     `- Gates: ${gateLine(prog)}`];
   if (feature.tier === "T2" && epic) {
-    lines.push(epic.n ? `- Epic: ${epic.n} ${epic.title} · ${epic.remaining - 1} more in docs/direction.md` : "- Epic: none left — the T2 project is complete");
+    if (collection?.current) lines.push(`- Epic: ${epic.n} ${epic.title} · T1 project ${collection.current.slug} · ${epic.remaining - 1} more in docs/direction.md`);
+    else lines.push(epic.n ? `- Epic: ${epic.n} ${epic.title} · ${epic.remaining - 1} more in docs/direction.md` : "- Epic: none left — the T2 project is complete");
   }
   const inFlight = tickets.filter((t) => ["in_progress", "review"].includes(st[t.id].status));
   if (tickets.length) {
@@ -633,7 +694,7 @@ export function resumeInstructions({ slug, dir, next, ctx }) {
   const where = workspace?.resumeWhere?.(ctx) || "T1/T2 ticket work runs in the ticket's worktree (`../<repo>.lane-<id>`) or, when the main checkout is free, directly in it on the ticket branch; T0 tickets, planning and reviews run from the main checkout.";
   const tier = ctx ? readJson(path.join(dir, "feature.json")).tier : "T2";
   const memory = tier === "T2"
-    ? `${dir}: feature.json, tickets/, progress.json (the current epic), plus docs/direction.md and docs/history.md committed in the repo`
+    ? `${dir}: feature.json, progress.json, plus docs/direction.md and docs/history.md committed in the repo${fs.existsSync(path.join(dir, "epics.json")) ? " — a collection: each epic is its own T1 project (epics.json)" : " (the current epic's tickets live in tickets/)"}`
     : `${dir}: feature.json, tickets/, progress.json`;
   return [`Resume the dev-turbo feature "${slug}" from the brief above. This session has no other memory of it: ${memory} is the source of truth.`,
     "",
@@ -688,7 +749,8 @@ function collect(ctx, slug, { gh = true } = {}) {
     prog.gates.G2 = { ...prog.gates.G1 };
   }
   const st = deriveStatuses(tickets, prog);
-  return { p, feature, tickets, prog, st, refreshFailed, hasPlan, epic: epicInfo(p), phase: phaseOf(prog, { tickets, st }) };
+  return { p, feature, tickets, prog, st, refreshFailed, hasPlan, epic: epicInfo(p),
+    collection: feature.tier === "T2" ? epicCollection(ctx, slug, { p }) : null, phase: phaseOf(prog, { tickets, st }) };
 }
 
 // Recorded next steps written before the approval rename still route to the current command.
@@ -721,8 +783,9 @@ function listFeatures(ctx) {
       const { next } = nextOf(d);
       const done = d.tickets.filter((t) => d.st[t.id].status === "done").length;
       const board = d.tickets.length ? ` · ${done}/${d.tickets.length} done` : "";
+      const owned = d.feature.tier === "T1" ? collectionForEpic(ctx, slug) : null;
       return { slug, tier: d.feature.tier || "", type: d.feature.type || "", phase: d.phase, next, updated: d.prog.updated,
-        label: `${slug} · ${d.phase}${board} · ${ago(d.prog.updated)} · next: ${next}` };
+        label: `${slug} · ${d.phase}${board}${owned ? ` · epic of ${owned.umbrella}` : ""} · ${ago(d.prog.updated)} · next: ${next}` };
     } catch (e) {
       return { slug, error: e.message, updated: "", label: `${slug} · unreadable: ${e.message}` };
     }
@@ -846,6 +909,23 @@ function cmdProgress(ctx, slug) {
 }
 
 function cmdStatus(ctx, slug) {
+  const col = epicCollection(ctx, slug);
+  if (col) {
+    const up = P(ctx, slug);
+    const rows = col.epics.map((e) => {
+      const cp = P(ctx, e.slug);
+      const live = fs.existsSync(cp.feature);
+      const prog = readJson(cp.progress);
+      const n = live ? Object.keys(prog.tickets || {}).length : loadTickets(ctx, e.slug).length;
+      const done = live ? Object.values(prog.tickets || {}).filter((t) => t.status === "done").length : 0;
+      const count = live ? ` · ${done}/${n} done` : n ? ` · ${n} pending ticket${n === 1 ? "" : "s"}` : "";
+      const ready = e.state === "current" && !live ? " · approve with /dt-approve-plan" : "";
+      return `- ${e.n} ${e.title} · ${e.state}${count} · project ${e.slug}${ready}`;
+    });
+    const prog = readJson(up.progress);
+    console.log([`${slug}: T2 collection · ${gateLine(prog)}`, "", ...rows, "", `next: ${prog.next || "none recorded"}`].join("\n"));
+    return;
+  }
   const d = collect(ctx, slug, { gh: !flag("--no-gh") });
   const { laneOf } = laneInfo(ctx, slug);
   const unsafe = pairs(d.tickets);
@@ -924,6 +1004,14 @@ function closedTicketBranch(current, d) {
 
 function cmdNext(ctx, slug) {
   mustFeature(ctx, slug);
+  // A T2 collection's tickets belong to the current epic's own T1 project: claims, branches and
+  // progress all live there. Legacy inline T2s (no manifest) keep their tickets in the T2 folder.
+  const col = epicCollection(ctx, slug);
+  if (col?.current) {
+    const child = P(ctx, col.current.slug);
+    if (!fs.existsSync(child.feature)) fail(`the current epic ${col.current.n} ${col.current.title} (project ${col.current.slug}) is not approved yet — write its tickets and run /dt-approve-plan`);
+    slug = col.current.slug;
+  }
   const plugins = getPlugins(ctx);
   const workspace = getWorkspace(plugins);
   const api = pluginApi();
@@ -1143,8 +1231,11 @@ function cmdGate(ctx, slug, n, decision) {
   const p = P(ctx, slug);
   const note = checkText("note", opt("--note", "")), ticket = opt("--ticket") ? pad(opt("--ticket")) : null;
   const requirePlan = (tier) => {
-    const count = loadTickets(ctx, slug).length;
-    if (!count) fail(`no tickets in ${p.tickets}: write the plan before approving it`);
+    // In a T2 collection the current epic's tickets live in its own T1 project, not the T2 folder.
+    const epicSlug = tier === "T2" ? epicCollection(ctx, slug, { p, tier })?.current?.slug : null;
+    const target = epicSlug || slug;
+    const count = loadTickets(ctx, target).length;
+    if (!count) fail(`no tickets in ${P(ctx, target).tickets}: write the plan before approving it`);
     if (tier === "T0" && count !== 1) fail("a T0 plan is exactly one ticket (00); choose T1 or T2 for more");
     if (tier === "T1" && count > 5) fail("a T1 plan has at most 5 tickets; choose T2 for more");
     if (tier === "T2" && count > 5) fail("a T2 epic has at most 5 tickets; close the current epic and start the next one for more");
@@ -1185,12 +1276,36 @@ function cmdGate(ctx, slug, n, decision) {
     const warn = unsavedPrWarning(slug, ticket, ticketOf(prog, ticket));
     if (warn) console.warn(warn);
   }
+  // Approving a T2 collection creates the current epic as its own T1 project in the same step:
+  // the first epic's pending tickets were written under <features>/<current-slug>/ at plan time.
+  if (n === 0 && decision === "approve") {
+    const col = epicCollection(ctx, slug, { p });
+    const childSlug = tier === "T2" ? col?.current?.slug : null;
+    if (childSlug && !fs.existsSync(P(ctx, childSlug).feature)) {
+      const childType = readJson(p.feature).type || "mixed";
+      const cp = P(ctx, childSlug);
+      fs.mkdirSync(cp.dir, { recursive: true });
+      writeJson(cp.feature, { created: now(), slug: childSlug, tier: "T1", type: childType });
+      writeJson(cp.progress, { version: 1, updated: now(), next: "", blockers: [], todo: [],
+        gates: { G0: { state: "approved", at: now(), note }, G2: { state: "approved", at: now(), note } }, issues: [], tickets: {} });
+      notifyFeaturesWrite(ctx, childSlug, `dt: current epic project ${childSlug} created by approving ${slug}`);
+      console.log(`current epic created as its own T1 project: ${childSlug}`);
+    } else if (tier !== "T2") {
+      // A pending epic of a collection approved out of turn becomes its current epic.
+      promotePendingEpic(ctx, slug);
+    }
+  }
   const label = `G${n} ${decision}${ticket ? ` ticket ${ticket}` : ""}`;
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
   if (n === 3 && decision === "approve") {
     afterMerge(ctx, slug, ticket);
     // The last closed ticket of the current epic closes the epic automatically.
     maybeCloseEpic(ctx, slug, tier, prog);
+    // A T1 that is a T2 collection's current epic closes that epic when its tickets all passed.
+    if (tier !== "T2") {
+      const owned = collectionForEpic(ctx, slug);
+      if (owned?.epic.state === "current") maybeCloseEpicCollection(ctx, owned.umbrella, owned.epic);
+    }
   }
   notifyFeaturesWrite(ctx, slug, `dt: ${label} ${slug}`);
 }
@@ -1286,8 +1401,68 @@ function maybeCloseEpic(ctx, slug, tier, prog, quiet = false) {
     }
   });
 }
+
+// Closes the current epic of a T2 collection when all its T1 tickets passed gate 3 (or on an
+// explicit `epic close`): the same ritual as the inline T2 (history entry, roadmap prune, README
+// check), then the epic's whole T1 project is archived under the umbrella and the next pending
+// epic becomes current (its pending tickets were written at plan time; approving them activates it).
+function maybeCloseEpicCollection(ctx, umbrella, epic, quiet = false) {
+  if (DRY) return;
+  const up = P(ctx, umbrella);
+  const info = epicInfo(up);
+  if (!info?.n || info.n !== epic.n) return; // the roadmap must still lead with this epic
+  const cp = P(ctx, epic.slug);
+  const childProg = readJson(cp.progress);
+  const tickets = loadTickets(ctx, epic.slug);
+  if (!tickets.length || !childProg?.tickets || tickets.some((t) => childProg.tickets[t.id]?.status !== "done")) return;
+  const name = `${info.n} ${epicTitle(info.title)}`;
+  const dir = path.join(up.dir, "epics", epicArchiveName(name));
+  if (fs.existsSync(dir)) return; // never archive over an already closed epic
+  appendSection(up.history, shippedHistoryEntry(info, tickets, childProg));
+  pruneDirectionEntry(up.direction, info);
+  withLock(up.progress, () => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ["feature.json", "progress.json"]) {
+      const from = path.join(cp.dir, f);
+      if (fs.existsSync(from)) fs.renameSync(from, path.join(dir, f));
+    }
+    if (fs.existsSync(cp.tickets)) fs.renameSync(cp.tickets, path.join(dir, "tickets"));
+    try { fs.rmSync(cp.dir, { recursive: true, force: true }); } catch { /* fully archived already */ }
+    const col = readEpics(up);
+    const entry = col.epics.find((e) => e.slug === epic.slug);
+    if (entry) entry.state = "closed";
+    const next = col.epics.find((e) => e.state === "pending");
+    if (next) {
+      next.state = "current";
+      fs.mkdirSync(P(ctx, next.slug).tickets, { recursive: true }); // pending tickets are written by the agent
+    }
+    writeEpics(up, col);
+    const cur = readJson(up.progress);
+    const readme = readmeNeedsUpdate(ctx, info);
+    const fresh = { gates: { G0: cur.gates?.G0, ...(cur.gates?.G2 ? { G2: cur.gates.G2 } : {}) }, updated: now() };
+    const steps = [];
+    if (readme) steps.push(`update ${readme} with what shipped: ${info.n} ${epicTitle(info.title)}`);
+    if (next) steps.push(`approve the next epic (current ${next.n} ${next.title}, project ${next.slug}): /dt-approve-plan`);
+    else steps.push("all epics done: the T2 project is complete");
+    fresh.next = steps.join("; then ");
+    writeJson(up.progress, fresh);
+    if (!quiet) {
+      console.log(`epic closed: ${info.n} ${epicTitle(info.title)}`);
+      console.log(`  archived ${epic.slug} -> ${dir}`);
+      console.log(`  history entry appended to ${up.history}; ${up.direction} pruned — commit both`);
+      if (readme) console.log(`  ${readme} does not mention the shipped epic yet — update it`);
+      console.log(next ? `next epic: ${next.n} ${next.title} (project ${next.slug}) — approve its pending plan with /dt-approve-plan` : "project complete: no future epics left in docs/direction.md");
+    }
+  });
+}
 function cmdEpic(ctx, slug) {
   const p = mustFeature(ctx, slug);
+  const col = epicCollection(ctx, slug, { p });
+  if (col) {
+    const rows = col.epics.map((e) => `${e.state}: ${e.n} ${e.title} (project ${e.slug})`);
+    if (flag("--json")) return console.log(JSON.stringify({ slug, epics: col.epics }, null, 2));
+    return console.log(rows.join("\n"));
+  }
   const info = epicInfo(p);
   const archivedDir = path.join(p.dir, "epics");
   const archived = fs.existsSync(archivedDir) ? fs.readdirSync(archivedDir).sort() : [];
@@ -1303,6 +1478,16 @@ function cmdEpicClose(ctx, slug) {
   if (tier !== "T2") fail("epic close applies to T2 projects only");
   const name = opt("--epic");
   if (!name) fail('usage: dt.mjs epic <slug> close --epic "<n> <title>"');
+  const col = epicCollection(ctx, slug, { p });
+  if (col) {
+    if (!col.current) return console.log("no current epic in the collection to close");
+    const cp = P(ctx, col.current.slug);
+    const childProg = readJson(cp.progress);
+    const inFlight = Object.entries(childProg.tickets || {}).filter(([, t]) => ["in_progress", "review"].includes(t.status));
+    if (inFlight.length) fail(`cannot close the epic: ticket${inFlight.length === 1 ? "" : "s"} ${inFlight.map(([id]) => id).join(", ")} still in flight — finish or close them first`);
+    maybeCloseEpicCollection(ctx, slug, col.current);
+    return;
+  }
   const prog = readJson(p.progress, {});
   const inFlight = Object.entries(prog.tickets || {}).filter(([, t]) => ["in_progress", "review"].includes(t.status));
   if (inFlight.length) fail(`cannot close the epic: ticket${inFlight.length === 1 ? "" : "s"} ${inFlight.map(([id]) => id).join(", ")} still in flight — finish or close them first`);
@@ -1327,8 +1512,27 @@ function cmdEpicClose(ctx, slug) {
 // What /dt-next-epic would record, prune and start next, without mutating anything. Fails when
 // the current epic still has open tickets. closed is null once the epic is already archived
 // (nothing left to record); next is the following roadmap entry to build, or null at the end.
+// Collection preview for /dt-next-epic: the current epic closes from its own T1 project's tickets.
+function epicCollectionClosingPreview(ctx, slug, col) {
+  const info = epicInfo(P(ctx, slug));
+  if (!info?.n) fail("no future epics in docs/direction.md: the T2 collection is already complete");
+  const prog = readJson(P(ctx, col.current.slug).progress);
+  const tickets = loadTickets(ctx, col.current.slug);
+  const open = tickets.filter((t) => prog.tickets[t.id]?.status !== "done");
+  if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
+  const next = tickets.length ? col.pending[0] : null;
+  return {
+    tier: "T2",
+    closed: tickets.length ? { n: info.n, title: epicTitle(info.title), history: shippedHistoryEntry(info, tickets, prog), readme: readmeNeedsUpdate(ctx, info) } : null,
+    next: next ? { n: next.n, title: next.title, slug: next.slug } : null,
+    complete: !next,
+  };
+}
+
 export function epicClosePreview(ctx, slug) {
   const p = mustFeature(ctx, slug);
+  const col = epicCollection(ctx, slug, { p });
+  if (col) return epicCollectionClosingPreview(ctx, slug, col);
   const tier = readJson(p.feature).tier || "T2";
   if (tier !== "T2") fail("next-epic applies to T2 projects only");
   const info = epicInfo(p);
@@ -1358,6 +1562,22 @@ export function epicClosePreview(ctx, slug) {
 // opts.quiet suppresses CLI output for in-process (extension) calls.
 export function nextEpic(ctx, slug, opts = {}) {
   const p = mustFeature(ctx, slug);
+  const col = epicCollection(ctx, slug, { p });
+  if (col) {
+    if (!col.current) fail("the T2 collection has no current epic to close");
+    const before = epicInfo(p);
+    if (!before?.n) fail("no future epics in docs/direction.md: the T2 collection is already complete");
+    const prog = readJson(P(ctx, col.current.slug).progress);
+    const open = loadTickets(ctx, col.current.slug).filter((t) => prog.tickets[t.id]?.status !== "done");
+    if (open.length) fail(`the current epic still has open ticket${open.length === 1 ? "" : "s"}: ${open.map((t) => t.id).join(", ")} — finish or close them first`);
+    if (DRY) return { closed: null, next: col.pending[0] ? { n: col.pending[0].n, title: col.pending[0].title, slug: col.pending[0].slug } : null, complete: col.pending.length === 0 };
+    const wasClosed = col.closed.length;
+    maybeCloseEpicCollection(ctx, slug, col.current, opts.quiet);
+    const after = epicCollection(ctx, slug);
+    const closed = after.closed.length > wasClosed ? { n: before.n, title: epicTitle(before.title) } : null;
+    const next = after.current;
+    return { closed, next: next ? { n: next.n, title: next.title, slug: next.slug } : null, complete: !next };
+  }
   const tier = readJson(p.feature).tier || "T2";
   if (tier !== "T2") fail("next-epic applies to T2 projects only");
   const before = epicInfo(p);
