@@ -79,7 +79,8 @@ export function renderTicketProgress(snapshot, id, extraLabels = {}) {
 
 function epicLines(project, snapshot) {
 	const epic = snapshot?.epic;
-	if (!epic || (project?.tier || snapshot?.feature?.tier) !== "T2") return [];
+	const isT2Epic = (project?.tier || snapshot?.feature?.tier) === "T2" || snapshot?.ownedCollection?.epic?.state === "current";
+	if (!epic || !isT2Epic) return [];
 	const title = (value) => text(value).replace(/\s*\([^)]*\)\s*$/, "").trim();
 	const lines = [];
 	if (epic.n) lines.push(`**Epic:** ${epic.n} ${title(epic.title)}`);

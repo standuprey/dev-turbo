@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, promotePendingEpic, readFeatureStatus, resolveT2Project } from "../dt.mjs";
+import { epicCollection, collectionForEpic, epicClosePreview, nextEpic, nextEpicHint, promotePendingEpic, readFeatureStatus, resolveT2Project } from "../dt.mjs";
 
 const DIRECTION = `# Directions
 
@@ -205,4 +205,13 @@ test("approving a pending epic promotes it to current only when it is next in bu
   assert.equal(collectionForEpic(ctx, "project-history").epic.state, "pending");
   // A closed epic is never re-promoted.
   assert.equal(promotePendingEpic(ctx, "instruments"), false);
+});
+
+test("nextEpicHint suggests /dt-next-epic on both a T2 collection umbrella and its current child T1 when all tickets are done", async (t) => {
+  const { ctx } = await fixture(t, { currentDone: true });
+  assert.match(nextEpicHint(readFeatureStatus(ctx, "carma")), /next epic: 2 Offline render and stems.*\/dt-next-epic/);
+  assert.match(nextEpicHint(readFeatureStatus(ctx, "instruments")), /next epic: 2 Offline render and stems.*\/dt-next-epic/);
+  const { ctx: openCtx } = await fixture(t, { currentDone: false });
+  assert.equal(nextEpicHint(readFeatureStatus(openCtx, "carma")), "");
+  assert.equal(nextEpicHint(readFeatureStatus(openCtx, "instruments")), "");
 });

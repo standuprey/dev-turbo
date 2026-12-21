@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, copyFile } from "node:fs/promises";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { forceCloseTicket, readFeatureStatus, nextEpic, epicClosePreview } from "../dt.mjs";
+import { forceCloseTicket, readFeatureStatus, nextEpic, epicClosePreview, nextEpicHint } from "../dt.mjs";
 
 test("force closure closes any ticket, started or not, and preserves unfinished work and remote records", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "dt-close-"));
@@ -54,7 +56,7 @@ test("force closure closes any ticket, started or not, and preserves unfinished 
   assert.deepEqual(dropped.acceptance, { state: "approved", forced: true, at: dropped.updated, note: "Dropped" });
 });
 
-test("force-closing the last ticket of a T2 epic closes it and points at the next one", async (t) => {
+test("force-closing the last ticket of a T2 epic does not auto-archive and hints /dt-next-epic", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "dt-close-epic-"));
   const root = await mkdtemp(join(tmpdir(), "dt-close-epic-root-"));
   t.after(async () => { await rm(base, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); });
@@ -66,20 +68,118 @@ test("force-closing the last ticket of a T2 epic closes it and points at the nex
   await writeFile(join(folder, "tickets", "00.md"), '---\nid: "00"\ntitle: First\n---\n');
   await writeFile(join(folder, "tickets", "01.md"), '---\nid: "01"\ntitle: Next\n---\n');
   await writeFile(join(folder, "tickets", "02.md"), '---\nid: "02"\ntitle: Last\nblocked_by: ["01"]\n---\n');
-  await writeFile(join(docs, "direction.md"), "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n");
+  const direction = "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n";
+  await writeFile(join(docs, "direction.md"), direction);
   await writeFile(join(folder, "progress.json"), JSON.stringify({ gates: { G0: { state: "approved" }, G2: { state: "approved" } }, tickets: { "00": { status: "done" }, "01": { status: "in_progress" }, "02": { status: "todo" } } }));
   // The epic stays open while another ticket is not done.
   forceCloseTicket(ctx, "t2", "01", "Cancelled");
   assert.equal(existsSync(join(folder, "epics")), false, "it stays open while another ticket is not done");
-  assert.match(JSON.parse(await readFile(join(folder, "progress.json"), "utf8")).tickets["01"].status, /done/);
-  // Closing the last open ticket closes the epic automatically: archive, pruning and a next epic.
+  assert.equal(nextEpicHint(readFeatureStatus(ctx, "t2")), "");
+  // Closing the last open ticket leaves the epic unarchived and suggests /dt-next-epic.
   forceCloseTicket(ctx, "t2", "02", "Dropped");
-  assert.equal(existsSync(join(folder, "epics", "1-first-epic", "tickets", "02.md")), true);
-  assert.equal(readdirSync(join(folder, "epics", "1-first-epic")).includes("progress.json"), true);
-  assert.equal(readFileSync(join(docs, "direction.md"), "utf8").includes("1. First epic"), false);
-  const fresh = JSON.parse(await readFile(join(folder, "progress.json"), "utf8"));
-  assert.match(fresh.next, /write the tickets for the next epic: 2 Second epic/);
-  assert.equal(fresh.tickets, undefined);
+  assert.equal(existsSync(join(folder, "epics")), false, "forceCloseTicket must not archive the epic");
+  assert.equal(existsSync(join(docs, "history.md")), false, "forceCloseTicket must not write docs/history.md");
+  assert.equal(readFileSync(join(docs, "direction.md"), "utf8"), direction, "forceCloseTicket must not prune docs/direction.md");
+  const saved = JSON.parse(await readFile(join(folder, "progress.json"), "utf8"));
+  assert.equal(saved.tickets["02"].status, "done");
+  assert.match(nextEpicHint(readFeatureStatus(ctx, "t2")), /next epic: 2 Second epic.*\/dt-next-epic/);
+});
+
+const pkg = process.env.PI_PACKAGE_DIR;
+test("Pi runtime: /dt-close and /dt-check-merged on the last ticket of a T2 epic suggest /dt-next-epic without archiving", { skip: !pkg }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dt-t2-no-auto-"));
+  const prevDtDir = process.env.DT_DIR;
+  const dtDir = join(dir, "dt"), repo = join(dir, "repo");
+  process.env.DT_DIR = dtDir;
+  t.after(async () => {
+    if (prevDtDir === undefined) delete process.env.DT_DIR;
+    else process.env.DT_DIR = prevDtDir;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await mkdir(dtDir, { recursive: true });
+  await mkdir(join(repo, "docs"), { recursive: true });
+  for (const f of ["dt.mjs", "plugins.mjs", "checkout-sessions.mjs"]) {
+    await copyFile(join(import.meta.dirname, "..", f), join(dtDir, f));
+  }
+  const git = (...args) => assert.equal(spawnSync("git", args, { cwd: repo, encoding: "utf8" }).status, 0);
+  git("init", "--quiet");
+  git("remote", "add", "origin", "https://github.com/org/t2-demo.git");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const direction = "## 1. First epic\n\nOutcome: first.\n\n## 2. Second epic\n\nOutcome: second.\n";
+  await writeFile(join(repo, "docs", "direction.md"), direction);
+  const featDir = join(dtDir, "features", "org", "t2-demo", "demo");
+  await mkdir(join(featDir, "tickets"), { recursive: true });
+  await writeFile(join(featDir, "feature.json"), JSON.stringify({ slug: "demo", tier: "T2", type: "service" }));
+  await writeFile(join(featDir, "tickets", "00.md"), '---\nid: "00"\ntitle: First\n---\n');
+  await writeFile(join(featDir, "tickets", "01.md"), '---\nid: "01"\ntitle: Last\n---\n');
+  const require = createRequire(join(pkg, "package.json"));
+  const { createJiti } = require("jiti");
+  const jiti = createJiti(join(pkg, "package.json"), {
+    moduleCache: false,
+    alias: {
+      "@earendil-works/pi-coding-agent": join(pkg, "dist/index.js"),
+      "@earendil-works/pi-tui": join(pkg, "../pi-tui/dist/index.js"),
+      "@earendil-works/pi-ai": existsSync(join(pkg, "dist/core/extensions/pi-ai-extension-view.js"))
+        ? join(pkg, "dist/core/extensions/pi-ai-extension-view.js")
+        : join(pkg, "../pi-ai/dist/compat.js"),
+    },
+  });
+  const approveFactory = await jiti.import(join(import.meta.dirname, "../extensions/dt-approve/index.ts"), { default: true });
+  const commands = new Map(), messages = [], entries = [{
+    type: "custom", customType: "dt-project",
+    data: { slug: "demo", tier: "T2", type: "service", key: "org/t2-demo", base: join(dtDir, "features", "org", "t2-demo") },
+  }];
+  const ctx = {
+    cwd: repo, hasUI: true, isIdle: () => true,
+    sessionManager: { getSessionId: () => "s1", getBranch: () => entries },
+    ui: { notify() {}, confirm: async () => true },
+  };
+  const pi = {
+    on() {}, events: { on() {}, emit() {} },
+    registerMessageRenderer() {},
+    registerCommand: (name, def) => commands.set(name, def),
+    sendMessage: (m) => messages.push(m),
+    appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    exec: async (cmd, args) => {
+      if (cmd === "gh" && args[0] === "pr" && args[1] === "view") return { code: 0, stdout: JSON.stringify({ state: "MERGED" }), stderr: "" };
+      if (cmd === "node" && args[0] === join(dtDir, "dt.mjs")) {
+        const r = spawnSync(process.execPath, args, { cwd: repo, env: { ...process.env, DT_DIR: dtDir }, encoding: "utf8" });
+        return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected" };
+    },
+  };
+  await approveFactory(pi);
+
+  // 1. /dt-close on the last ticket suggests /dt-next-epic and makes no roadmap/archive changes.
+  await writeFile(join(featDir, "progress.json"), JSON.stringify({
+    gates: { G0: { state: "approved" }, G2: { state: "approved" } },
+    tickets: { "00": { status: "done" }, "01": { status: "in_progress" } },
+  }));
+  await commands.get("dt-close").handler("01 Done manually", ctx);
+  assert.match(messages.at(-1).content, /next epic: 2 Second epic.*\/dt-next-epic/);
+  assert.equal(existsSync(join(featDir, "epics")), false);
+  assert.equal(existsSync(join(repo, "docs", "history.md")), false);
+  assert.equal(readFileSync(join(repo, "docs", "direction.md"), "utf8"), direction);
+
+  // 2. /dt-check-merged closing the last ticket suggests /dt-next-epic and makes no roadmap/archive changes.
+  await writeFile(join(featDir, "progress.json"), JSON.stringify({
+    gates: { G0: { state: "approved" }, G2: { state: "approved" } },
+    tickets: { "00": { status: "done" }, "01": { status: "review", prs: [{ number: 42, state: "open" }] } },
+  }));
+  await commands.get("dt-check-merged").handler("", ctx);
+  assert.match(messages.at(-1).content, /\| 01 \| Last \| #42 merged \| \*\*closed\*\* \|/);
+  assert.match(messages.at(-1).content, /next epic: 2 Second epic.*\/dt-next-epic/);
+  assert.equal(existsSync(join(featDir, "epics")), false);
+  assert.equal(existsSync(join(repo, "docs", "history.md")), false);
+  assert.equal(readFileSync(join(repo, "docs", "direction.md"), "utf8"), direction);
+
+  // 3. /dt-next-epic actually performs the archive (direction.md -> history.md).
+  await commands.get("dt-next-epic").handler("", ctx);
+  assert.equal(existsSync(join(featDir, "epics", "1-first-epic", "progress.json")), true);
+  assert.match(readFileSync(join(repo, "docs", "history.md"), "utf8"), /## 1\. First epic \(closed/);
+  assert.equal(readFileSync(join(repo, "docs", "direction.md"), "utf8").includes("1. First epic"), false);
+  assert.equal(readFileSync(join(repo, "docs", "direction.md"), "utf8").includes("2. Second epic"), true);
 });
 
 test("next-epic closes the finished epic and reports the next one; open epics refuse", async (t) => {

@@ -16,9 +16,9 @@ Move forward with a `/dt-*` command. Chat is for questions and adjustments; a ch
 - Asks clarifying questions in rounds, each with a recommended answer
 - Gives a short task summary, then asks you to choose, without guessing or recommending a tier:
   - T0: one ticket; the change stays uncommitted on the current branch, with no PR
-  - T1: 1-5 tickets without a plan document, each with 2-5 scenarios to check and its own PR
+  - T1: outcome-level tickets without a plan document, each with 2-5 scenarios to check and its own PR
   - T2: a sequence of T1-sized epics; a roadmap plus the current epic's tickets, each with its own PR
-- Writes the tickets with their dependencies: one for T0, 1-5 per T1 or T2 epic
+- Writes the tickets with their dependencies: one for T0, one or more for T1, 1-5 per T2 epic
 - T2 only: writes the epic roadmap `docs/direction.md` (future epics in build order, committed in the repo); `docs/history.md` records closed epics
 - The roadmap says what and why; tickets say how, with `touches` naming owning modules directly
 
@@ -81,9 +81,9 @@ See [workflow.md](workflow.md) for the detailed map.
 | `/dt-approve-plan` | Approve a new plan (creates and selects the project), and start ticket 00 for T0 with the same confirmation. Also honors legacy pending plan gates without starting work. |
 | `/dt-lane [id [force\|override]]` | Open the ticket picker, or start/resume one ticket: requirements interview, scenarios red, TDD green, verify, PR. T0 builds ticket 00 on the current branch without committing; T1/T2 tickets run in the current checkout when it is free, else in a worktree. `force` takes over a claim in its saved checkout; `override` accepts all start-policy warnings. |
 | `/dt-review [id \| branch] [autofix]` | Review in chat before merge; offer to fix selected findings. Re-review is optional. |
-| `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. Closing the last ticket of the current epic closes it (see the T2 epic loop). |
-| `/dt-next-epic` | Close a finished T2 epic (every ticket done): works from the T2 project or any child epic project without `/dt-resume`; confirm the `docs/history.md` entry (the epic as actually implemented), archive it, then start the next epic from `docs/direction.md` with `/dt-start` (a collection child is promoted first). Useful when the epic finished without triggering the automatic close. |
-| `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. |
+| `/dt-close <ticket> <reason>` | Force close any ticket, started or not, without merge or test checks. Keeps code, branch and PRs; releases its claim. On the last open ticket of a T2 epic, suggests `/dt-next-epic` when a next epic exists in `docs/direction.md` without archiving. |
+| `/dt-next-epic` | Close a finished T2 epic (every ticket done): works from the T2 project or any child epic project without `/dt-resume`; confirm the `docs/history.md` entry (the epic as actually implemented), prune `docs/direction.md`, archive it, then start the next epic from `docs/direction.md` with `/dt-start` (a collection child is promoted first). |
+| `/dt-check-merged` | After you merge, check every open ticket's PRs on GitHub, report their states and close each ticket whose PRs are all merged. On the last open ticket of a T2 epic, suggests `/dt-next-epic` when a next epic exists in `docs/direction.md` without archiving. |
 | `/dt-staging-test [id]` | Generate a staging test script and runbook for a ticket PR, wait for your review, run it, then record passed checks in the PR. |
 | `/dt-revise [change]` | Optionally request a plan edit, or without arguments audit plan/ticket coverage in both directions. |
 | `/dt-status [id\|branch\|lane\|all]` | Show an ID-sorted table of open tickets (`all` also lists closed tickets), one full ticket and its saved progress, or the current lane’s ticket with `lane`. No model call. |
@@ -95,7 +95,7 @@ See [workflow.md](workflow.md) for the detailed map.
 
 A T2 project is a sequence of T1-sized epics. The current epic is the first entry of `docs/direction.md` (the in-repo roadmap); its tickets live in the project folder and run exactly like T1 tickets: parallel worktrees, one PR per ticket, closed after merge. When an implementation approach needs investigation, create a bounded spike with a question, experiment, effort limit and reviewed findings; dependent tickets wait for it. Within the current epic, **repeat for each ready ticket**; shared `touches` and `unsafe_with` pairs warn before concurrent work and require an explicit override.
 
-When every ticket of the current epic is done — the last merge-based close or a `/dt-close` on the last open ticket — it closes automatically: dev-turbo appends a generated `docs/history.md` section (the closed-epic decision trace), prunes the built entry from `docs/direction.md`, archives the epic's tickets and progress under the feature folder, and checks whether the repo README mentions what shipped. The agent then commits the roadmap edits, updates the README when it is flagged and writes the next epic's tickets under the same plan approval. `/dt-status` suggests the next epic whenever the current one is finished, and points at `docs/direction.md` when only one epic remains. The project is complete when the roadmap has no entries left.
+When every ticket of the current epic is done, nothing is archived automatically: `/dt-status`, `/dt-close` (on the last open ticket) and `/dt-check-merged` (closing the last open ticket) suggest running `/dt-next-epic` if a next epic exists in `docs/direction.md`. Running `/dt-next-epic` asks for confirmation, then appends a generated `docs/history.md` section (the closed-epic decision trace), prunes the built entry from `docs/direction.md`, archives the epic's tickets and progress under the feature folder, and checks whether the repo README mentions what shipped. The agent then commits the roadmap edits, updates the README when it is flagged and writes the next epic's tickets under the same plan approval. The project is complete when the roadmap has no entries left.
 
 ```text
 ┌──────┐    ┌───────────────┐    ┌────────────┐    ┌────────────┐    ┌─────┐
@@ -119,7 +119,7 @@ A T2 can instead model its epics as separate T1 projects: with an `epics.json` m
 `<features dir>/<epic-slug>/` — its own feature.json, tickets, progress, claims and `ticket/<epic-slug>-<id>`
 branches — linked back to the T2, which keeps the roadmap, the gates and the epic order. Approving the T2 plan
 creates the collection and the current epic's T1 project in one step; `next`/`status`/`epic` on the T2 delegate to
-the current epic; closing an epic (its last ticket at gate 3, or `/dt-next-epic`) appends history, prunes the
+the current epic; closing an epic with `/dt-next-epic` appends history, prunes the
 roadmap, archives the epic's whole T1 project under the collection and promotes the next pending epic to current.
 `/dt-next-epic` resolves the umbrella automatically from a child epic or the repository's only T2 project; after
 the close it starts the next epic's plan with `/dt-start`. Each later epic is a fresh T1 plan approved by its own
@@ -202,7 +202,7 @@ Neither command merges a PR. Only plan approval for a new T0 project starts impl
 
 - Button typo (T0): `/dt-start` → `/dt-approve-plan` (approves and starts ticket 00) → implement and verify in the current checkout; leave code uncommitted → `/dt-close 00 <reason>`.
 - Pagination fix (T1): `/dt-start` writes two tickets without a spec → `/dt-approve-plan` → `/dt-lane` for each ticket → `/dt-review` → merge → `/dt-check-merged`; each ticket lists 2-5 scenario titles.
-- Export service (T2): `/dt-start` writes the epic roadmap and the current epic's tickets → `/dt-approve-plan` → parallel lanes → close each ticket → the epic closes automatically → write the next epic's tickets.
+- Export service (T2): `/dt-start` writes the epic roadmap and the current epic's tickets → `/dt-approve-plan` → parallel lanes → close each ticket → `/dt-next-epic` archives the epic and starts the next one.
 
 ## The script
 `dt.mjs` (Node 18+, no dependencies) is what the prompts call; everything it does, you can run yourself:

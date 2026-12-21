@@ -439,9 +439,6 @@ export function forceCloseTicket(ctx, slug, id, reason) {
     prog.next = "";
   });
   notifyFeaturesWrite(ctx, slug, `dt: close ${slug} ticket ${ticket.id}`);
-  // The last closed ticket of the current epic closes the epic automatically, exactly like gate 3 approval.
-  // Quiet: /dt-close reports the finished epic through the extension message, not CLI output.
-  maybeCloseEpic(ctx, slug, readJson(P(ctx, slug).feature).tier || "T2", prog, true);
   return prog;
 }
 
@@ -644,21 +641,21 @@ export function phaseOf(prog, { tickets, st }) {
   return "build";
 }
 
-// Suggests the next epic to start when the current one is finished (T2 only); "" while open.
-// Works from a collect/readFeatureStatus snapshot. An all-done but not yet archived epic names
-// the next roadmap entry; an already archived epic (fresh tickets dir, no open tickets) names the
-// current roadmap entry, which is the next epic to start.
+// Suggests running /dt-next-epic when all tickets of the current T2 epic are done and another
+// epic exists in docs/direction.md (read-only: never mutates files). Returns "" while open.
+// Works for inline T2 projects, T2 collection umbrellas, and a collection's current T1 child.
 export function nextEpicHint(d) {
-  const { feature, epic, tickets = [], st = {}, prog = {}, collection = null } = d;
-  if (feature?.tier !== "T2" || !epic) return "";
-  if (collection) return ""; // collections drive the epic loop from their manifest, not from hint text
+  const { feature, epic, tickets = [], st = {}, collection = null, ownedCollection = null } = d;
+  const isT2Epic = feature?.tier === "T2" || ownedCollection?.epic?.state === "current";
+  if (!isT2Epic || !epic) return "";
   if (tickets.length) {
     if (tickets.some((t) => st[t.id]?.status !== "done")) return "";
     return epic.next
-      ? `all tickets done — next epic: ${epic.next.n} ${epic.next.title} — start it from docs/direction.md`
+      ? `all tickets done — next epic: ${epic.next.n} ${epic.next.title} — run /dt-next-epic`
       : "all tickets done — no future epics left in docs/direction.md: the T2 project is complete";
   }
-  // No open tickets: the epic just closed, so the roadmap's first entry is the next epic to start.
+  if (collection || ownedCollection) return "";
+  // No open tickets: the epic was already archived via /dt-next-epic, so the roadmap's first entry is next.
   if (!epic.n) return "the T2 project is complete — no future epics left in docs/direction.md";
   return `next epic: ${epic.n} ${epic.title} — write its tickets and start it`;
 }
@@ -758,8 +755,9 @@ function collect(ctx, slug, { gh = true } = {}) {
     prog.gates.G2 = { ...prog.gates.G1 };
   }
   const st = deriveStatuses(tickets, prog);
+  const ownedCollection = feature.tier === "T1" ? collectionForEpic(ctx, slug) : null;
   return { p, feature, tickets, prog, st, refreshFailed, hasPlan, epic: epicInfo(p),
-    collection: feature.tier === "T2" ? epicCollection(ctx, slug, { p }) : null, phase: phaseOf(prog, { tickets, st }) };
+    collection: feature.tier === "T2" ? epicCollection(ctx, slug, { p }) : null, ownedCollection, phase: phaseOf(prog, { tickets, st }) };
 }
 
 // Recorded next steps written before the approval rename still route to the current command.
@@ -934,7 +932,8 @@ function cmdStatus(ctx, slug) {
       return `- ${e.n} ${e.title} · ${e.state}${count} · project ${e.slug}${ready}`;
     });
     const prog = readJson(up.progress);
-    console.log([`${slug}: T2 collection · ${gateLine(prog)}`, "", ...rows, "", `next: ${prog.next || "none recorded"}`].join("\n"));
+    const hint = nextEpicHint(collect(ctx, slug, { gh: false }));
+    console.log([`${slug}: T2 collection · ${gateLine(prog)}`, "", ...rows, "", ...(hint ? [hint, ""] : []), `next: ${prog.next || "none recorded"}`].join("\n"));
     return;
   }
   const d = collect(ctx, slug, { gh: !flag("--no-gh") });
@@ -1248,7 +1247,6 @@ function cmdGate(ctx, slug, n, decision) {
     const count = loadTickets(ctx, target).length;
     if (!count) fail(`no tickets in ${P(ctx, target).tickets}: write the plan before approving it`);
     if (tier === "T0" && count !== 1) fail("a T0 plan is exactly one ticket (00); choose T1 or T2 for more");
-    if (tier === "T1" && count > 5) fail("a T1 plan has at most 5 tickets; choose T2 for more");
     if (tier === "T2" && count > 5) fail("a T2 epic has at most 5 tickets; close the current epic and start the next one for more");
     // A T2 roadmap is docs/direction.md in the repo (legacy spec.md still accepted).
     if (tier === "T2" && !fs.existsSync(p.direction) && !fs.existsSync(p.spec)) fail(`no ${p.direction}: T2 plans need docs/direction.md with the future epics`);
@@ -1310,27 +1308,16 @@ function cmdGate(ctx, slug, n, decision) {
   console.log(`${DRY ? "(dry-run) would record " : ""}${label}${DRY ? "" : ` recorded in ${p.progress}`}`);
   if (n === 3 && decision === "approve") {
     afterMerge(ctx, slug, ticket);
-    // The last closed ticket of the current epic closes the epic automatically — never on a
-    // collection: its epics are their own T1 projects and close through them (below). A gate 3
-    // on a collection umbrella can only touch stale inline tickets and must not archive them.
-    const col = epicCollection(ctx, slug, { p });
-    if (!col) maybeCloseEpic(ctx, slug, tier, prog);
-    // A T1 that is a T2 collection's current epic closes that epic when its tickets all passed.
-    if (tier !== "T2") {
-      const owned = collectionForEpic(ctx, slug);
-      if (owned?.epic.state === "current") maybeCloseEpicCollection(ctx, owned.umbrella, owned.epic);
-    }
   }
   notifyFeaturesWrite(ctx, slug, `dt: ${label} ${slug}`);
 }
 
 // ---------- T2 epics ----------
 // A T2 project is a sequence of T1-sized epics. The roadmap (docs/direction.md in the repo)
-// lists future epics in build order; the current epic is its first entry. The epic closes
-// automatically as soon as its last ticket is done (gate 3 approve): history.md gets a
-// generated section, the built entry is pruned from direction.md, tickets and progress are
-// archived under epics/<n>-<title>/, and the repo README is checked for a "what shipped"
-// mention.
+// lists future epics in build order; the current epic is its first entry. Epics are never
+// archived automatically when their last ticket closes; the user runs /dt-next-epic (or
+// `dt.mjs epic <slug> close`) to append history.md, prune direction.md, archive tickets and
+// progress under epics/<n>-<title>/, and check the repo README for what shipped.
 const epicArchiveName = (name) => name.trim().toLowerCase().replace(/[^\w\s-]+/g, "").replace(/\s+/g, "-");
 // Strips a trailing marker like "(new)" or "(spike)" from an epic title.
 const epicTitle = (title) => title.replace(/\s*\([^)]*\)\s*$/, "").trim();
@@ -1835,11 +1822,11 @@ const HELP = {
       ["--type web|device|service|cli|mixed", "Task type (required for G0)"],
       ["--dry-run", "Skip recording the gate and executing Git commands"],
     ],
-    notes: "G0 and G2 approval need ticket files: exactly one for T0, at most 5 for T1, and at most 5 per epic for T2\n(which also needs docs/direction.md in the repo; a legacy spec.md is still accepted).\nDry-run is not fully read-only: G0 still initializes feature.json.",
+    notes: "G0 and G2 approval need ticket files: exactly one for T0, one or more for T1, and at most 5 per epic for T2\n(which also needs docs/direction.md in the repo; a legacy spec.md is still accepted).\nDry-run is not fully read-only: G0 still initializes feature.json.",
   },
   epic: {
     usage: "dt.mjs epic <slug> [close] [--json] [--epic \"<n> <title>\"]",
-    description: "T2 projects are a sequence of T1-sized epics. The current epic is the first entry of docs/direction.md in the repo;\nits tickets and progress live in the external feature folder. Without arguments, show the current epic and what remains.\nAn epic closes automatically when its last ticket passes gate 3: a generated docs/history.md section is appended, the built\nentry is pruned, tickets and progress are archived under epics/<n>-<title>/, and the repo README is checked for what shipped.\nClose stays available for manual recovery: archive the current epic under epics/<n>-<title>/ and report the next epic.",
+    description: "T2 projects are a sequence of T1-sized epics. The current epic is the first entry of docs/direction.md in the repo;\nits tickets and progress live in the external feature folder. Without arguments, show the current epic and what remains.\nEpics do not archive automatically when their last ticket closes: run /dt-next-epic (or `epic close`) to append a\ndocs/history.md section, prune the built entry from docs/direction.md, archive tickets and progress under epics/<n>-<title>/,\nand check the repo README for what shipped.",
     options: [["--json", "Print machine-readable output"], ["--epic \"<n> <title>\"", "Number and title of the epic being archived (required for close)"], ["--dry-run", "Print the archive move without running it"]],
   },
   pr: {

@@ -284,7 +284,6 @@ export default async function (pi: ExtensionAPI) {
 			const tickets = existsSync(join(dir, "tickets")) ? readdirSync(join(dir, "tickets")).filter((f) => f.endsWith(".md")) : [];
 			if (!tickets.length) throw new Error(`Write the ticket files to ${join(dir, "tickets")} before proposing the plan.`);
 			if (params.tier === "T0" && tickets.length !== 1) throw new Error("A T0 plan is exactly one ticket (00). Choose T1 or T2 for more tickets.");
-			if (params.tier === "T1" && tickets.length > 5) throw new Error("A T1 plan has at most 5 tickets. Choose T2 for more.");
 			// T2 roadmaps live in the repo's docs/ (main checkout); a legacy spec.md is still accepted.
 			if (params.tier === "T2") {
 				const direction = join(r.mainRoot || r.root || "", "docs", "direction.md");

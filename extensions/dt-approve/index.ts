@@ -141,13 +141,11 @@ export default async function (pi: ExtensionAPI) {
 				if (currentCtx?.sessionManager.getSessionId() !== session || JSON.stringify(restoreProject(ctx.sessionManager.getBranch(), repo)) !== JSON.stringify(project)) throw new Error("Session or project changed. Run /dt-close again.");
 				if (!project || !snapshot) throw new Error("No dev-turbo project selected. Run /dt-resume [slug].");
 				logic.forceCloseTicket(repo, project.slug, id, reason);
-				// The last closed ticket finishes the current epic: say so and point at the next one.
+				// The last closed ticket finishes the current epic: suggest /dt-next-epic without archiving.
 				let hintLine = "";
-				if (project.tier === "T2") {
-					const fresh = await view(ctx);
-					const hint = logic.nextEpicHint?.(fresh.snapshot) || "";
-					if (hint) hintLine = `\n\n${hint[0].toUpperCase()}${hint.slice(1)}.`;
-				}
+				const fresh = await view(ctx);
+				const hint = logic.nextEpicHint?.(fresh.snapshot) || "";
+				if (hint) hintLine = `\n\n${hint[0].toUpperCase()}${hint.slice(1)}.`;
 				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "close", ticket: id },
 					content: `Force closed ticket ${id}: ${reason.replace(/[\\`*_\[\]<>]/g, "\\$&")}
 
@@ -276,6 +274,7 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 					return;
 				}
 				const rows: string[] = [];
+				let closedAny = false;
 				for (const t of candidates as { id: string; title: string }[]) {
 					const saved = afterDiscover.snapshot.prog.tickets[t.id];
 					const states: string[] = [];
@@ -303,12 +302,19 @@ Claim released; files, branches, PRs and issues retained. No merge or test check
 							try {
 								await exec("node", [dt, "gate", project.slug, "3", "approve", "--ticket", t.id, "--note", "Closed by /dt-check-merged after live merge checks"], ctx);
 								result = "**closed**";
+								closedAny = true;
 							} catch (e) { result = `close failed: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`; }
 						}
 					}
 					rows.push(`| ${t.id} | ${t.title.replace(/\|/g, "\\|")} | ${states.join(", ").replace(/\|/g, "\\|")} | ${result} |`);
 				}
-				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\nProject: ${project.slug}\n\n| Ticket | Title | PRs | Result |\n|---|---|---|---|\n${rows.join("\n")}\n\nClosing records that every PR merged; it is not proof that staging or production checks passed.` });
+				let hintLine = "";
+				if (closedAny) {
+					const afterClose = await view(ctx);
+					const hint = afterClose.logic.nextEpicHint?.(afterClose.snapshot) || "";
+					if (hint) hintLine = `\n\n${hint[0].toUpperCase()}${hint.slice(1)}.`;
+				}
+				pi.sendMessage({ customType: "dt-approve", display: true, details: { gate: "check-merged" }, content: `## Merge check\n\nProject: ${project.slug}\n\n| Ticket | Title | PRs | Result |\n|---|---|---|---|\n${rows.join("\n")}\n\nClosing records that every PR merged; it is not proof that staging or production checks passed.${hintLine}` });
 			} catch (e) { ctx.ui.notify(`dt-check-merged: ${e instanceof Error ? e.message : String(e)}`, "error"); }
 			finally {
 				await releaseLock(lock, ctx);

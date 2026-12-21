@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("../dt.mjs", import.meta.url));
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "dt-cli-test-"));
@@ -87,6 +87,11 @@ test("Gate 0 creates the project and approves its plan at every tier; it rejects
   for (const tier of ["T0", "T1"]) {
     assert.match(gate(tier, "cli").stderr, /no tickets/);
     writeTicket(tier);
+    if (tier === "T1") {
+      for (const id of ["01", "02", "03", "04", "05"]) {
+        fs.writeFileSync(path.join(dir(tier), "tickets", `${id}-task.md`), `---\nid: "${id}"\ntitle: Task ${id}\n---\n`);
+      }
+    }
     const result = gate(tier, "cli");
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /G0 approve recorded/);
@@ -237,7 +242,8 @@ test("T2 epic close archives the epic and reports the next one from the roadmap"
   assert.match(ok("epic", "t2"), /the T2 project is complete/);
 });
 
-test("T2 epics close automatically on their last ticket and flag README updates", () => {
+test("closing the last ticket of a T2 epic does not auto-archive; nextEpic archives it and flags README updates", async () => {
+  const { nextEpic } = await import(pathToFileURL(script).href);
   const repo = fs.mkdtempSync(path.join(sandbox, "auto-epic-repo-"));
   const state = fs.mkdtempSync(path.join(sandbox, "auto-epic-state-"));
   for (const args of [["init", "--quiet"], ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]]) {
@@ -250,6 +256,7 @@ test("T2 epics close automatically on their last ticket and flag README updates"
   const ok = (...args) => { const r = dt(...args); assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`); return r.stdout; };
   const featuresBase = JSON.parse(dt("info", "--json").stdout).featuresBase;
   const dir = path.join(featuresBase, "t2"), docs = path.join(repo, "docs");
+  const ctx = { featuresBase, root: repo, mainRoot: repo };
   const ticket = (id) => `---\nid: "${id}"\ntitle: Ticket ${id}\nkind: AFK\nblocked_by: []\ntouches: [m]\n---\nbody\n`;
   const gates = { G0: { state: "approved" }, G2: { state: "approved" } };
   fs.mkdirSync(path.join(dir, "tickets"), { recursive: true });
@@ -264,8 +271,13 @@ test("T2 epics close automatically on their last ticket and flag README updates"
   fs.writeFileSync(path.join(dir, "progress.json"), JSON.stringify({ gates, tickets: { "00": { status: "done", verification: "unit tests at abc" }, "01": { status: "review", prs: [{ number: 2, state: "open" }] } } }));
   ok("gate", "t2", "3", "approve", "--ticket", "00");
   assert.equal(fs.existsSync(path.join(dir, "epics")), false, "the epic stays open while another ticket is in flight");
-  // Closing the last ticket closes the epic automatically: history + archive + fresh state.
+  // Closing the last ticket via gate 3 must NOT auto-archive or edit docs/direction.md / docs/history.md.
   ok("gate", "t2", "3", "approve", "--ticket", "01");
+  assert.equal(fs.existsSync(path.join(dir, "epics")), false, "gate 3 approve must not auto-archive the epic");
+  assert.equal(fs.existsSync(path.join(docs, "history.md")), false, "gate 3 approve must not write docs/history.md");
+  assert.equal(fs.readFileSync(path.join(docs, "direction.md"), "utf8").includes("1. First epic"), true, "gate 3 approve must not prune docs/direction.md");
+  // Running /dt-next-epic (nextEpic) archives the epic, updates history/direction and flags README.
+  nextEpic(ctx, "t2", { quiet: true });
   assert.equal(fs.existsSync(path.join(dir, "epics", "1-first-epic", "progress.json")), true);
   assert.equal(fs.existsSync(path.join(dir, "epics", "1-first-epic", "tickets", "01.md")), true);
   assert.match(fs.readFileSync(path.join(docs, "history.md"), "utf8"), /## 1\. First epic \(closed \d{4}-\d{2}-\d{2}\)/);
@@ -273,14 +285,16 @@ test("T2 epics close automatically on their last ticket and flag README updates"
   assert.equal(direction.includes("1. First epic"), false, "the built entry is pruned from the roadmap");
   assert.equal(direction.includes("2. Second epic"), true);
   const next = JSON.parse(fs.readFileSync(path.join(dir, "progress.json"), "utf8"));
-  assert.equal(next.gates.G2.state, "approved", "the roadmap approval survives auto-close");
+  assert.equal(next.gates.G2.state, "approved", "the roadmap approval survives epic close");
   assert.match(next.next, /README\.md with what shipped: 1 First epic/);
   assert.match(next.next, /write the tickets for the next epic: 2 Second epic/);
-  // The README already mentions the next epic: no README step is recorded on its close.
+  // The README already mentions the next epic: gate 3 does not auto-archive; nextEpic records no README step.
   fs.writeFileSync(path.join(repo, "README.md"), "# Generic repo\n\nImplements the Second epic engine.\n");
   fs.writeFileSync(path.join(dir, "tickets", "00.md"), ticket("00"));
   fs.writeFileSync(path.join(dir, "progress.json"), state_("00"));
   ok("gate", "t2", "3", "approve", "--ticket", "00");
+  assert.equal(fs.existsSync(path.join(dir, "epics", "2-second-epic")), false, "gate 3 approve must not auto-archive the last epic");
+  nextEpic(ctx, "t2", { quiet: true });
   assert.equal(fs.existsSync(path.join(dir, "epics", "2-second-epic")), true);
   assert.match(fs.readFileSync(path.join(docs, "history.md"), "utf8"), /## 2\. Second epic \(closed /);
   const last = JSON.parse(fs.readFileSync(path.join(dir, "progress.json"), "utf8"));

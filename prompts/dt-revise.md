@@ -21,7 +21,7 @@ Run `node ~/.pi/agent/dt/dt.mjs info`, then read `docs/direction.md` and `docs/h
 - Apply `/dt-start`'s UI reference requirements to new or updated UI tickets and backfills; reuse existing captures. Do not silently waive missing references.
 - An example or reference added to an in-flight ticket must only clarify its existing behavior, not add requirements.
 - Unsettled approach: add a bounded spike rather than guessing implementation, and block dependents on it. Preserve in-flight and completed ticket protections.
-- T0 stays one ticket and T1 at most 5 tickets without a plan document; T2 stays at most 5 tickets per epic — for a bigger epic, ask before splitting or starting another epic and never change the tier yourself.
+- T0 stays one ticket and T1 stays without a plan document; T2 stays at most 5 tickets per epic — for a bigger epic, ask before splitting or starting another epic and never change the tier yourself.
 
 ## Confirm decisions in chat
 Ask only about genuinely unsettled decisions; a clear requested change does not need another confirmation. Do not ask for a separate `/dt-approve-plan` after revising an approved feature. Do not record a new G2 pending gate or call `dt_propose_plan`; work in flight continues. Do not silently clear an existing pending gate.

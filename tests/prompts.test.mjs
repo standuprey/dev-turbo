@@ -49,7 +49,7 @@ test("the grill waits for the user's tier choice after a short summary", () => {
   assert.equal(tierBullets?.length, 3);
   assert.match(tierBullets[0], /T0:.*one ticket.*without required scenario titles or a separate brief/);
   assert.match(tierBullets[0], /current checkout.*leave the code uncommitted.*no push or PR required/);
-  assert.match(tierBullets[1], /T1:.*1-5 outcome-level tickets without a brief.*2-5 scenario titles.*own PR/);
+  assert.match(tierBullets[1], /T1:.*outcome-level tickets without a brief.*2-5 scenario titles.*own PR/);
   assert.match(tierBullets[2], /T2:.*epic roadmap.*docs\/direction\.md.*1-5, T1-sized, no brief.*T1-style.*docs\/history\.md.*next epic is started/);
   assert.doesNotMatch(tierExplanation, /^\|/m);
   assert.match(start, /explain the workflow differences, not which tier you think fits the task/);
@@ -84,7 +84,7 @@ test("the grill writes a short brief and outcome-level tickets, not a design doc
   assert.match(plan, /reflects this session only/);
   assert.match(plan, /do not invent contracts, schemas or per-file changes/);
   assert.match(plan, /A T2 project is a sequence of T1-sized epics/);
-  assert.match(plan, /T0: exactly one ticket, `00`. T1: 1-5 tickets/);
+  assert.match(plan, /T0: exactly one ticket, `00`. T1: one or more tickets/);
   assert.match(plan, /Prefer fewer, larger tickets/);
   assert.match(plan, /under ~700 lines of change/);
   assert.match(plan, /No Gherkin, change tables or exhaustive file lists/);
@@ -102,7 +102,7 @@ test("the T2 roadmap holds decisions while tickets own execution details", () =>
   assert.match(epics, /## <n>\. <title>/);
   assert.match(epics, /decision trace of what shipped \(outcome, key changes, operational facts\), not a changelog/);
   assert.match(epics, /no module map, no spec and no walking skeleton/);
-  assert.match(epics, /closes automatically as soon as its last ticket passes gate 3/);
+  assert.match(epics, /Epics do not close automatically.*suggest running `\/dt-next-epic`/);
   assert.match(epics, /only one T2 project per repository/);
   assert.doesNotMatch(epics, /^```/m);
   assert.match(start, /Tickets answer \*\*how\*\*/);

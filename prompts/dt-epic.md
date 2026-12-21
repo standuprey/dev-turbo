@@ -1,8 +1,8 @@
 ---
-description: "After the last ticket of the current T2 epic merged: verify the automatically closed epic, commit the roadmap edits, update the repo README and start the next epic's tickets"
+description: "After closing a finished T2 epic with /dt-next-epic: verify the history entry, commit the roadmap edits, update the repo README and start the next epic's tickets"
 argument-hint: "<slug>"
 ---
-The current epic of T2 feature "$1" just closed automatically: its last ticket passed gate 3. Run `node ~/.pi/agent/dt/dt.mjs info`, then `node ~/.pi/agent/dt/dt.mjs progress $1` and `node ~/.pi/agent/dt/dt.mjs epic $1` to see where the project stands. Epic rules are in `~/.pi/agent/prompts/dt-start.md`.
+The current epic of T2 feature "$1" was closed with `/dt-next-epic`. Run `node ~/.pi/agent/dt/dt.mjs info`, then `node ~/.pi/agent/dt/dt.mjs progress $1` and `node ~/.pi/agent/dt/dt.mjs epic $1` to see where the project stands. Epic rules are in `~/.pi/agent/prompts/dt-start.md`.
 
 ## Already done by dev-turbo
 - A generated section was appended to `docs/history.md` (one line per ticket: id, title, verification).

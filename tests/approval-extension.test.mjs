@@ -292,13 +292,11 @@ test("Pi runtime: plan approval, cancelled/stale proposals, revised plans and /d
 		assert.equal(JSON.parse(await readFile(quickFile, "utf8")).tickets["00"].status, "done");
 		assert.ok(messages.at(-1).content.endsWith("No next command."));
 	}
-	// T1 plans have up to five tickets and start through the ticket picker, not approval.
+	// T1 plans have no ticket-count cap and start through the ticket picker, not approval.
 	{
 		const slug = "multi-t1", folder = join(repo.featuresBase, slug);
 		await mkdir(join(folder, "tickets"), { recursive: true });
 		for (const id of ["00", "01", "02", "03", "04", "05"]) await writeFile(join(folder, `tickets/${id}-part.md`), `---\nid: "${id}"\ntitle: Part ${id}\n---\n`);
-		await assert.rejects(proposal.execute("id", { ...params, slug, tier: "T1" }, undefined, undefined, ctx), /at most 5 tickets/);
-		await rm(join(folder, "tickets/05-part.md"));
 		await proposal.execute("id", { ...params, slug, tier: "T1" }, undefined, undefined, ctx);
 		const beforeStarts = starts.length;
 		await command.handler("", ctx);
