@@ -218,15 +218,23 @@ const P = (ctx, slug) => {
     progress: path.join(dir, "progress.json"), epics: path.join(dir, "epics.json"), direction: path.join(docs, "direction.md"), history: path.join(docs, "history.md") };
 };
 
-// Reads the first unbuilt epic from the in-repo roadmap, carma-style `## <n>. <title>` sections in
-// build order. The current epic is the first entry; nothing else is tracked per epic.
+function epicHeadings(file) {
+  if (!file || !fs.existsSync(file)) return [];
+  try {
+    return [...fs.readFileSync(file, "utf8").matchAll(/^##\s+(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: +m[1], title: m[2].trim() }));
+  } catch { return []; }
+}
+
+// Reads the current and future epics from the in-repo roadmap and the closed ones from history,
+// carma-style `## <n>. <title>` sections. The current epic is the first roadmap entry.
 function epicInfo(p) {
   if (!fs.existsSync(p.direction)) return null;
-  let text;
-  try { text = fs.readFileSync(p.direction, "utf8"); } catch { return null; }
-  const entries = [...text.matchAll(/^##\s+(\d+)\.\s+(.+)$/gm)].map((m) => ({ n: +m[1], title: m[2].trim() }));
+  const entries = epicHeadings(p.direction);
+  const history = epicHeadings(p.history);
   const current = entries[0];
-  return current ? { n: current.n, title: current.title, remaining: entries.length, next: entries[1] ? { n: entries[1].n, title: entries[1].title } : null } : { remaining: 0 };
+  return current
+    ? { n: current.n, title: current.title, remaining: entries.length, next: entries[1] ? { n: entries[1].n, title: entries[1].title } : null, history, future: entries.slice(1) }
+    : { remaining: 0, history, future: [] };
 }
 
 // ---------- T2 collections: one T1 project per epic ----------
@@ -676,36 +684,13 @@ function checkedLabel(prs, nowMs) {
   return ` (checked ${ago(times.sort()[0], nowMs)})`;
 }
 
-export function renderBrief({ slug, feature, prog, tickets, st, phase, lanes = [], next, epic, refreshFailed = 0, nowMs = Date.now(), collection = null }) {
+export function renderBrief({ slug, feature, prog, phase, epic, nowMs = Date.now(), collection = null }) {
   const lines = [`**${slug}** · ${[feature.tier, feature.type].filter(Boolean).join(" ")} · ${phase} · saved ${ago(prog.updated, nowMs)}`,
     `- Gates: ${gateLine(prog)}`];
   if (feature.tier === "T2" && epic) {
     if (collection?.current) lines.push(`- Epic: ${epic.n} ${epic.title} · T1 project ${collection.current.slug} · ${epic.remaining - 1} more in docs/direction.md`);
     else lines.push(epic.n ? `- Epic: ${epic.n} ${epic.title} · ${epic.remaining - 1} more in docs/direction.md` : "- Epic: none left — the T2 project is complete");
   }
-  const inFlight = tickets.filter((t) => ["in_progress", "review"].includes(st[t.id].status));
-  if (tickets.length) {
-    const done = tickets.filter((t) => st[t.id].status === "done").length;
-    const ready = tickets.filter((t) => st[t.id].status === "todo" && !st[t.id].blocked).map((t) => t.id);
-    lines.push(`- Board: ${done}/${tickets.length} done · in flight ${inFlight.length}${inFlight.length ? ` (${inFlight.map((t) => `${t.id} ${st[t.id].status}`).join(", ")})` : ""} · ready: ${ready.slice(0, 6).join(", ") || "none"}`);
-  }
-  if (lanes.length) lines.push(`- Lanes: ${lanes.join(" · ")}`);
-  for (const t of inFlight) {
-    const e = prog.tickets[t.id] || ticketDefaults();
-    lines.push(`- **${t.id}** ${t.title} · ${[st[t.id].status, e.worktree, st[t.id].note].filter(Boolean).join(" · ")}`);
-    if (e.claim) lines.push(`  - Claim: ${e.claim.owner} · ${e.claim.checkout} · acquired ${e.claim.acquired}`);
-    if (e.prs.length) lines.push(`  - PRs: ${e.prs.map(prLabel).join(" · ")}${checkedLabel(e.prs, nowMs)}`);
-    if (e.issues.length) lines.push(`  - Issues: ${e.issues.map(issueLabel).join(" · ")}`);
-    if (e.verification) lines.push(`  - Verified: ${e.verification}`);
-    if (e.blockers.length) lines.push(`  - Blockers: ${e.blockers.join(" · ")}`);
-    if (e.todo.length) lines.push(`  - Todo: ${e.todo.join(" · ")}`);
-    if (e.next && !statusOnly(e.next) && !next.endsWith(e.next)) lines.push(`  - Next: ${e.next}`);
-  }
-  if (prog.issues.length) lines.push(`- Issues: ${prog.issues.map(issueLabel).join(" · ")}`);
-  if (prog.blockers.length) lines.push(`- Blockers: ${prog.blockers.join(" · ")}`);
-  if (prog.todo.length) lines.push(`- Todo: ${prog.todo.join(" · ")}`);
-  if (refreshFailed) lines.push(`- ⚠ ${refreshFailed} PR refresh${refreshFailed === 1 ? "" : "es"} failed (gh): showing the last saved state`);
-  lines.push(`- **Next:** ${next || "none recorded"}`);
   return lines.join("\n");
 }
 
@@ -788,7 +773,7 @@ function nextOf(d) {
     return n && !statusOnly(n) && !advisoryDrift(n) && (n.startsWith("/") ? n : `${t.id}: ${n}`);
   }).find(Boolean);
   const saved = (!statusOnly(d.prog.next) && !advisoryDrift(d.prog.next) && d.prog.next) || "";
-  return { next: normalizeNext(saved || ticketNext || "") };
+  return { next: normalizeNext(ticketNext || saved || "") };
 }
 
 // Read-only snapshot for the /dt-status extension. No observers, writers or lane actions.
@@ -1756,8 +1741,7 @@ function selftest() {
   t("no next command is inferred from the state", !("drift" in compactProgress(normalizeProgress({ ...prog, drift: { merges_since: 2 } }))));
   t("ago", ago("2025-10-31T10:00Z", Date.parse("2025-10-31T12:00Z")) === "2h ago" && ago("2025-10-31 11:30", Date.parse("2025-10-31T12:00Z")) === "30m ago" && ago("") === "never");
   const brief = renderBrief({ ...base, prog, st, phase: "build", next: "01: make it green", nowMs: Date.parse("2025-10-31T12:00Z") });
-  t("brief shows board, in-flight tickets and next", brief.includes("1/5 done · in flight 2 (01 in_progress, 02 review)") && brief.includes("PRs: #5 merged (checked 2h ago)")
-    && brief.includes("- **Next:** 01: make it green") && !brief.includes("Suggested from state") && brief.split("\n").length <= 12);
+  t("brief shows only the project header and gates", brief === "**f** · web · build · saved never\n- Gates: Plan ✅");
   console.log(bad ? `${bad} failing` : "all good");
   process.exit(bad ? 1 : 0);
 }

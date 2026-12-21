@@ -1,7 +1,7 @@
 /** Selected dev-turbo project: explicit confirmation, session persistence, input defaults. */
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Type } from "@earendil-works/pi-ai";
@@ -25,6 +25,7 @@ export default async function (pi: ExtensionAPI) {
 	const dtDir = process.env.DT_DIR || join(homedir(), ".pi", "agent", "dt");
 	const dt = join(dtDir, "dt.mjs");
 	let project: Project | null = null;
+	let projectEpic = "";
 	let repo: Repo | null = null;
 	let repoCwd: string | undefined;
 	let currentCtx: ExtensionContext | undefined;
@@ -67,11 +68,11 @@ export default async function (pi: ExtensionAPI) {
 				footerSession = ctx.sessionManager.getSessionId();
 				ctx.ui.setFooter((tui, theme, data) => {
 					requestFooterRender = () => tui.requestRender();
-					return createProjectFooter(ctx, pi, theme, data, tui, () => project, { truncateToWidth, visibleWidth });
+					return createProjectFooter(ctx, pi, theme, data, tui, () => project, { truncateToWidth, visibleWidth }, () => projectEpic);
 				});
 			} else requestFooterRender?.();
 		} else {
-			const next = project ? `dt: ${project.slug}` : undefined;
+			const next = project ? `dt: ${project.slug}${projectEpic ? `(${projectEpic})` : ""}` : undefined;
 			if (next !== status) ctx.ui.setStatus(ENTRY, next);
 			status = next;
 		}
@@ -87,10 +88,20 @@ export default async function (pi: ExtensionAPI) {
 		const saved = restoreProject(branch, repo);
 		draft = scopeProposal(branch, repo);
 		grilling = branch.findLast((e: any) => e.customType === WORKFLOW)?.data?.cwd === ctx.cwd;
-		if (saved !== project) {
+		const epic = saved && repo ? currentEpic(repo) : "";
+		if (saved !== project || epic !== projectEpic) {
 			project = saved;
+			projectEpic = epic;
 			updateUI(ctx);
 		}
+	};
+	const currentEpic = (source: Repo) => {
+		const root = source.mainRoot || source.root;
+		if (!root) return "";
+		try {
+			const title = readFileSync(join(root, "docs", "direction.md"), "utf8").match(/^##\s+\d+\.\s+(.+)$/m)?.[1]?.trim();
+			return title ? title.replace(/\s*\([^)]*\)\s*$/, "").trim() : "";
+		} catch { return ""; }
 	};
 	const select = (value: Project | null, ctx: ExtensionContext) => {
 		pi.appendEntry(ENTRY, value);

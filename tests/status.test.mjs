@@ -236,7 +236,34 @@ test("status suggests the next epic when all tickets of the current epic are clo
 	// A fresh epic with tickets still open keeps the board and never suggests the next one.
 	await writeFile(join(f.dir, "progress.json"), JSON.stringify({ gates: { G2: { state: "approved" } }, tickets: { "00": { status: "in_progress" } } }));
 	const open = renderStatus(f.project, logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo"), logic);
-	assert.ok(open.startsWith("| ID | Ticket"));
+	assert.match(open, /\| ID \| Ticket/);
 	assert.doesNotMatch(open, /next epic/);
 	assert.equal(nextEpicHint({ feature: { tier: "T1" }, epic: { n: 1 } }), "");
+});
+
+test("status shows the current epic, closed epic titles and future epic titles", async (t) => {
+	const f = await fixture(t);
+	const root = await mkdtemp(join(tmpdir(), "dt-status-history-root-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	await mkdir(join(root, "docs"), { recursive: true });
+	await writeFile(join(root, "docs", "direction.md"), [
+		"## 3. System audio capture (monitor)\n",
+		"## 4. Frontend proof and protocol hardening\n",
+		"## 5. carma wav: waveform editor\n",
+	].join("\n"));
+	await writeFile(join(root, "docs", "history.md"), [
+		"# History\n",
+		"## 9. Offline render and stems (closed 2026-12-20)\n",
+		"## 10. Project history (closed 2026-12-20)\n",
+	].join("\n"));
+	const snapshot = logic.readFeatureStatus({ ...f.repo, root, mainRoot: root }, "demo");
+	const output = renderStatus(f.project, snapshot, logic);
+	const lines = output.split("\n");
+	assert.equal(lines[0], "**Epic:** 3 System audio capture");
+	assert.equal(lines[1], "**History:** Offline render and stems · Project history");
+	assert.equal(lines[2], "**Future:** Frontend proof and protocol hardening · carma wav: waveform editor");
+	assert.equal(lines[3], "");
+	assert.match(lines[4], /^\| ID \| Ticket \|/);
+	const t1 = renderStatus({ ...f.project, tier: "T1" }, snapshot, logic);
+	assert.doesNotMatch(t1, /\*\*(Epic|History|Future):\*\*/);
 });

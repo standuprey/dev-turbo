@@ -77,6 +77,19 @@ export function renderTicketProgress(snapshot, id, extraLabels = {}) {
 	return lines.join("\n");
 }
 
+function epicLines(project, snapshot) {
+	const epic = snapshot?.epic;
+	if (!epic || (project?.tier || snapshot?.feature?.tier) !== "T2") return [];
+	const title = (value) => text(value).replace(/\s*\([^)]*\)\s*$/, "").trim();
+	const lines = [];
+	if (epic.n) lines.push(`**Epic:** ${epic.n} ${title(epic.title)}`);
+	const history = (epic.history || []).map((e) => title(e.title)).filter(Boolean);
+	if (history.length) lines.push(`**History:** ${history.join(" · ")}`);
+	const future = (epic.future || []).map((e) => title(e.title)).filter(Boolean);
+	if (future.length) lines.push(`**Future:** ${future.join(" · ")}`);
+	return lines;
+}
+
 export function renderStatus(project, snapshot, logic, context = {}) {
 	const lines = ["| ID | Ticket | State | Saved verification | Notes |", "|---|---|---|---|---|"];
 	if (context.scope) {
@@ -132,8 +145,10 @@ export function renderStatus(project, snapshot, logic, context = {}) {
 		lines.push(`| ${cell(id)} | Missing ticket file | state gap | | ${bullets([prog.tickets[id].branch ? "Branch: " + text(prog.tickets[id].branch) : "", "Not counted: ticket file missing"])} |`);
 	}
 	const rows = lines.slice(2).sort((a, b) => Number(a.split("|")[1]) - Number(b.split("|")[1]));
+	const contextLines = epicLines(project, snapshot);
 	const hint = logic?.nextEpicHint ? logic.nextEpicHint(snapshot) : "";
 	// A finished epic needs no board: replace the empty table with a green checkmark line.
-	if (hint) return `✅ ${hint[0].toUpperCase()}${hint.slice(1)}`;
-	return [...lines.slice(0, 2), ...rows].join("\n");
+	if (hint) return [`✅ ${hint[0].toUpperCase()}${hint.slice(1)}`, ...(contextLines.length ? ["", ...contextLines] : [])].join("\n");
+	const table = [...lines.slice(0, 2), ...rows].join("\n");
+	return contextLines.length ? `${contextLines.join("\n")}\n\n${table}` : table;
 }

@@ -14,14 +14,28 @@ function view(states, extra = {}) {
   return { project, branch: [], snapshot: { feature: project, phase: "build", tickets, prog, st: logic.deriveStatuses(tickets, prog) } };
 }
 
-test("the brief shows only recorded next steps, never one inferred from the state", () => {
-  // No recorded next: resume reports none and the brief never prints a suggested command.
-  const v = view({ "00": { status: "done" } });
-  const brief = logic.renderBrief({ slug: project.slug, ...v.snapshot, next: "" });
-  assert.match(brief, /\*\*Next:\*\* none recorded/);
-  assert.doesNotMatch(brief, /Suggested from state|feature complete|\/dt-lane demo/);
-  // A recorded feature next is reported unchanged.
-  assert.match(logic.renderBrief({ slug: project.slug, ...v.snapshot, next: "/dt-lane demo 42" }), /\*\*Next:\*\* \/dt-lane demo 42/);
+test("the brief shows only the project header, gates and epic line", () => {
+  const v = view({ "00": { status: "in_progress", claim: { owner: "session-1", checkout: "/repo", acquired: "2026-12-21T01:42Z" } } }, { next: "run /dt-resume demo then /dt-lane 00" });
+  const epic = { n: 3, title: "System audio capture (monitor)", remaining: 3, history: [{ n: 9, title: "Offline render and stems (closed 2026-12-20)" }], future: [{ n: 4, title: "Frontend proof (new)" }] };
+  const brief = logic.renderBrief({ slug: project.slug, ...v.snapshot, epic, next: "", nowMs: Date.parse("2026-12-21T02:00Z") });
+  assert.deepEqual(brief.split("\n"), [
+    "**demo** · T2 service · build · saved never",
+    "- Gates: Plan ✅",
+    "- Epic: 3 System audio capture (monitor) · 2 more in docs/direction.md",
+  ]);
+  assert.doesNotMatch(brief, /Board:|in flight|Claim:|History:|Future:|Next:|session-1/);
+});
+
+test("an in-flight ticket next step wins over a project handover", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "dt-next-priority-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const dir = join(base, project.slug);
+  await mkdir(join(dir, "tickets"), { recursive: true });
+  await writeFile(join(dir, "feature.json"), JSON.stringify(project));
+  await writeFile(join(dir, "tickets/00.md"), '---\nid: "00"\ntitle: Build\n---\n');
+  const v = view({ "00": { status: "in_progress", next: "write scenarios" } }, { next: "run /dt-resume demo then /dt-lane 00" });
+  await writeFile(join(dir, "progress.json"), JSON.stringify(v.snapshot.prog));
+  assert.equal(logic.readFeatureStatus({ featuresBase: base }, project.slug).next, "00: write scenarios");
 });
 
 test("readFeatureStatus reports only recorded next steps without rewriting progress", async (t) => {
@@ -82,7 +96,7 @@ test("resume and approval recognize a pending legacy T2 plan without rewriting p
   // The plan gate keeps its approval flow, but only recorded next steps are reported.
   assert.equal(snapshot.next, "/dt-lane demo");
   assert.equal(Object.hasOwn(snapshot, "suggested"), false);
-  assert.match(logic.renderBrief({ slug: project.slug, ...snapshot }), /\*\*Next:\*\* \/dt-lane demo/);
+  assert.doesNotMatch(logic.renderBrief({ slug: project.slug, ...snapshot }), /Next:/);
   assert.equal(approvalPlan(v, "plan", []).id, 2);
   assert.equal(await readFile(file, "utf8"), JSON.stringify(progress));
 
@@ -107,12 +121,12 @@ test("completion has no recorded next command", () => {
   for (const tier of ["T0", "T1", "T2"]) {
     const v = view({ "00": { status: "done" } });
     const p = { ...project, tier };
-    assert.match(logic.renderBrief({ slug: project.slug, ...v.snapshot, next: "" }), /\*\*Next:\*\* none recorded/);
+    const brief = logic.renderBrief({ slug: project.slug, ...v.snapshot, next: "" });
+    assert.equal(brief.split("\n").length, 2);
+    assert.doesNotMatch(brief, /Next:|none recorded/);
     assert.equal(renderStatus(p, v.snapshot, logic).split("\n").length, 2);
     assert.doesNotMatch(renderStatus(p, v.snapshot, logic), /drift/i);
   }
-  const v = view({ "00": { status: "done" } });
-  assert.match(logic.renderBrief({ slug: project.slug, ...v.snapshot, next: "" }), /none recorded/);
 });
 
 test("stale saved status commands are ignored without rewriting progress", async (t) => {

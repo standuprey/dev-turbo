@@ -146,15 +146,18 @@ test("footer aligns the project above the model and stays within narrow widths",
 		},
 	};
 	const data = { onBranchChange: () => () => { disposed = true; }, getGitBranch: () => "master", getAvailableProviderCount: () => 1, getExtensionStatuses: () => new Map([["test", "other status"]]) };
-	const footer = createProjectFooter(ctx, { getThinkingLevel: () => "high" }, { fg: (_, s) => s }, data, { requestRender() {} }, () => project, format);
+	const footer = createProjectFooter(ctx, { getThinkingLevel: () => "high" }, { fg: (_, s) => s }, data, { requestRender() {} }, () => project, format, () => "System audio capture");
 	const lines = footer.render(100);
-	assert.ok(lines[0].endsWith("dt: checkout"));
+	assert.ok(lines[0].endsWith("dt: checkout(System audio capture)"));
 	assert.ok(lines[1].endsWith("my-model • high"));
 	assert.ok(lines[1].includes("↑100 ↓25 R200 W50 $0.125 12.5%/200k"));
 	assert.equal(lines[2], "other status");
 	for (const width of [1, 8, 20, 60]) assert.ok(footer.render(width).every((line) => line.length <= width));
 	footer.dispose();
 	assert.ok(disposed);
+	const plain = createProjectFooter(ctx, { getThinkingLevel: () => "high" }, { fg: (_, s) => s }, data, { requestRender() {} }, () => project, format);
+	assert.ok(plain.render(100)[0].endsWith("dt: checkout"));
+	plain.dispose();
 });
 
 test("footer includes nested tool, compaction and attributed usage", () => {

@@ -19,7 +19,7 @@ export function usageTotals(entries) {
 	return totals;
 }
 
-export function createProjectFooter(ctx, pi, theme, data, tui, getProject, format) {
+export function createProjectFooter(ctx, pi, theme, data, tui, getProject, format, getEpic = () => "") {
 	const unsubscribe = data.onBranchChange(() => tui.requestRender());
 	let cache, contextCache;
 	const token = (n) => n < 1000 ? String(n) : n < 10000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
@@ -39,7 +39,8 @@ export function createProjectFooter(ctx, pi, theme, data, tui, getProject, forma
 			const name = manager.getSessionName();
 			const left = `${cwd}${branch ? ` (${branch})` : ""}${name ? ` • ${name}` : ""}`;
 			const project = getProject();
-			const label = project ? `dt: ${project.slug}` : "dt: no project";
+			const epic = project ? getEpic() : "";
+			const label = project ? `dt: ${project.slug}${epic ? `(${epic})` : ""}` : "dt: no project";
 			const lines = [aligned(theme.fg("dim", left), theme.fg("accent", label), width, format)];
 			const parts = [];
 			for (const [key, prefix] of [["input", "↑"], ["output", "↓"], ["cacheRead", "R"], ["cacheWrite", "W"]]) {

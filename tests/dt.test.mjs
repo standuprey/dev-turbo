@@ -180,17 +180,16 @@ test("a feature resumes from its folder alone: gates, progress and briefs", () =
   assert.equal(list[0].slug, "f");
   assert.match(list[0].label, /^f · build · 0\/2 done/);
   const brief = ok("resume", "f", "--no-gh");
-  assert.match(brief, /in flight 1 \(00 review\)/);
-  assert.match(brief, /PRs: #12 \(not checked\)/);
-  assert.match(brief, /Next:\*\* 00: run the staging check/);
-  assert.doesNotMatch(brief, /Suggested from state/);
+  assert.equal(brief.trimEnd().split("\n").length, 2);
+  assert.match(brief, /- Gates: Plan ✅/);
+  assert.doesNotMatch(brief, /Board:|in flight|PRs:|Next:|Suggested from state/);
   assert.match(ok("resume", "f", "--no-gh", "--prompt"), /never edit progress.json by hand/);
 
   assert.match(ok("gate", "f", "3", "approve", "--ticket", "00"), /G3 approve ticket 00 recorded/);
   assert.deepEqual([progress().tickets["00"].status, progress().tickets["00"].todo, progress().drift], ["done", undefined, undefined]);
   assert.match(ok("progress", "f", "--ticket", "00"), /"status": "done"/);
 
-  assert.match(ok("resume", "f", "--no-gh"), /1\/2 done · in flight 0 · ready: 01/);
+  assert.doesNotMatch(ok("resume", "f", "--no-gh"), /Board:|in flight|ready:/);
 });
 
 test("T2 epic close archives the epic and reports the next one from the roadmap", () => {
